@@ -1,0 +1,38 @@
+SBES CROSSING QC V0.9 — MANUAL SPATIAL ERASER
+
+Perubahan utama:
+1. Menambahkan eraser berbasis poligon/lasso langsung pada peta overview seluruh trackline.
+2. Pemilihan area memeriksa seluruh record XY asli dari semua EDT yang dimuat, bukan hanya titik preview yang ditampilkan di peta.
+3. Tersedia dua mode:
+   - Hapus sounding di dalam area lasso: hanya record sounding di dalam poligon yang dikecualikan.
+   - Keluarkan seluruh file EDT yang tersentuh: seluruh record dari file yang terkena poligon dikecualikan.
+4. Setiap file yang terdampak ditampilkan dalam tabel dengan jumlah sounding terpilih dan total record. Pengguna harus mencentang file dan menekan Konfirmasi erase.
+5. Pratinjau seleksi ditampilkan dengan marker amber; erase titik yang telah dikonfirmasi ditampilkan merah; file yang dikeluarkan utuh ditampilkan merah gelap.
+6. Menambahkan Undo erase terakhir, Reset seluruh erase, dan ekspor log SBES_log_erase.csv.
+7. Ekspor dataset bersih CSV/XYZ sekarang mengecualikan:
+   - File yang dikonfirmasi pada tabel kandidat planned-line.
+   - Seluruh EDT yang dikonfirmasi melalui mode file.
+   - Sounding yang dikonfirmasi melalui mode area.
+8. File EDT asli tidak pernah diubah, ditimpa, atau dihapus.
+
+CARA PENGGUNAAN:
+1. Muat seluruh EDT final dan klik Terapkan klasifikasi & tampilkan peta.
+2. Pada bagian Screening, klik Aktifkan eraser.
+3. Gambar poligon bebas mengelilingi bagian trackline yang anomali.
+4. Periksa daftar file terdampak dan jumlah sounding.
+5. Centang file yang disetujui, kemudian klik Konfirmasi erase.
+6. Gunakan Undo jika keputusan terakhir keliru.
+7. Ekspor log erase untuk audit, kemudian ekspor dataset bersih CSV/XYZ.
+
+CATATAN:
+- Mode area hanya mengeluarkan sounding yang koordinat XY-nya berada di dalam poligon. Tidak dilakukan interpolasi, smoothing, atau penyambungan gap.
+- Jika beberapa trackline valid bertumpuk di dalam poligon, semua sounding valid di area tersebut akan masuk pratinjau. Buat poligon yang lebih sempit dan periksa tabel sebelum konfirmasi.
+- Planned-line screening tetap bersifat indikatif dan berada pada tingkat file; eraser ditambahkan untuk menangani anomali lokal dalam file EDT.
+- Periksa CRS proyek sebelum ekspor. Parser saat ini ditujukan untuk struktur HYPACK FTP ALL 2 / WGS 84 UTM 49S yang telah diverifikasi.
+
+CARA UPDATE GITHUB PAGES:
+- Ekstrak ZIP.
+- Upload/replace seluruh isi ZIP ke root repository.
+- Pastikan index.html, app.js, core.js, plotly.min.js, dan jszip.min.js berada langsung di root repository.
+- Commit/push, tunggu deployment selesai.
+- Buka halaman dan lakukan hard refresh (Ctrl+F5).

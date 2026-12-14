@@ -3,6 +3,7 @@
 const $=id=>document.getElementById(id), Q=SBES;
 const cfg={responsive:true,displaylogo:false,scrollZoom:true};
 let files=[],groups=[],results=[],selected=null,page=0,lastOpt=null,dirty=true,trackScreen=null,selectedTrack=null,excludedTracks=new Set();
+let eraseEnabled=false,eraseRows=new Map(),eraseWholeFiles=new Set(),pendingEraseRows=new Map(),pendingEraseConfirmed=new Set(),eraseBatches=[];
 const colors={'Dalam batas':'#16834b','Di luar batas':'#c33439','Sampel tidak cukup':'#c48a2f'};
 const fmt=(v,n=3)=>Number.isFinite(v)?v.toFixed(n):'—';
 const count=v=>Number(v).toLocaleString('id-ID');
@@ -16,7 +17,7 @@ function xyTrace(x,y,name,color,mode='markers',extra={}){return {type:'scattergl
 function plot(id,traces,lay){return Plotly.react($(id),traces,lay,cfg)}
 function csv(name,head,rows){let cell=v=>{if(v==null||typeof v==='number'&&!Number.isFinite(v))return '';let s=String(v);if(typeof v==='string'&&/^[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};let blob=new Blob(['\ufeff',head.map(cell).join(',')+'\r\n',...rows.map(r=>r.map(cell).join(',')+'\r\n')],{type:'text/csv;charset=utf-8'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function roles(f){return f.family==='Review'?'Review':f.family===$('mainFamily').value?'Main':'Cross'}
-function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;trackScreen=null;selectedTrack=null;excludedTracks=new Set();['exportCross','exportPts','exportClass'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail','screenMap','trackDetail'])Plotly.purge($(id));$('trackSummary').innerHTML='';$('trackTable').innerHTML='';$('trackDetailInfo').textContent='Terapkan klasifikasi untuk menjalankan screening.';['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV','exportExcludedList','exportExcludedCSV','exportCleanCSV','exportCleanXYZ'].forEach(id=>{if($(id))$(id).disabled=true});$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
+function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;trackScreen=null;selectedTrack=null;excludedTracks=new Set();eraseEnabled=false;eraseRows=new Map();eraseWholeFiles=new Set();pendingEraseRows=new Map();pendingEraseConfirmed=new Set();eraseBatches=[];['exportCross','exportPts','exportClass'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail','screenMap','trackDetail'])Plotly.purge($(id));$('trackSummary').innerHTML='';$('trackTable').innerHTML='';$('trackDetailInfo').textContent='Terapkan klasifikasi untuk menjalankan screening.';['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV','exportExcludedList','exportExcludedCSV','exportCleanCSV','exportCleanXYZ','exportEraseLog','eraseConfirm','eraseUndo','eraseReset','eraseSelectAll','eraseClearChecks'].forEach(id=>{if($(id))$(id).disabled=true});if($('eraseToggle')){$('eraseToggle').disabled=true;$('eraseToggle').textContent='Aktifkan eraser';}if($('eraseTable'))$('eraseTable').innerHTML='';if($('eraseSummary'))$('eraseSummary').innerHTML='';$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
 $('mainFamily').onchange=()=>{if(files.length){setDirty();renderCatalog()}};
 function renderCatalog(){let planMap=new Map();for(let g of groups)for(let f of g.files)planMap.set(f.name,g.id);$('catalog').innerHTML=table(['File EDT','Lajur ID','PTS (metadata)','Plan (metadata)','Aktual','Klasifikasi','Peran','N','Valid D1','Valid D2','Spasi median (m)','Catatan'],files.map((f,i)=>`<tr><td title="${esc(f.name)}">${esc(f.name)}</td><td>${esc(dirty?'—':planMap.get(f.name)||'—')}</td><td>${f.p.length}</td><td>${f.pf}</td><td>${f.af}</td><td><select data-i="${i}" aria-label="Klasifikasi file">${['NS','EW','Review'].map(s=>`<option ${f.family===s?'selected':''}>${s}</option>`).join('')}</select></td><td>${roles(f)}</td><td>${count(f.n)}</td><td>${count(f.valid1)}</td><td>${count(f.valid2)}</td><td>${fmt(f.spacing)}</td><td>${esc(f.note)}</td></tr>`));$('catalog').querySelectorAll('select').forEach(e=>e.onchange=()=>{files[+e.dataset.i].family=e.value;setDirty();renderCatalog()})}
 function sourceSpacing(){let s=files.map(f=>f.spacing).filter(Number.isFinite);return Q.quant(s,.5)}
@@ -104,7 +105,7 @@ function trackTrace(f,color,label,width=1.4,showlegend=false){
 }
 function updateTrackControls(){
  const flagged=trackScreen?.items.filter(m=>m.candidate)||[];
- const marked=excludedTracks.size;
+ const marked=new Set([...excludedTracks,...eraseWholeFiles]).size;
  if(trackScreen)cards('trackSummary',[
   ['File EDT',count(trackScreen.items.length)],
   ['Masuk planned line',count(trackScreen.items.filter(m=>m.status==='Masuk planned line').length)],
@@ -119,6 +120,8 @@ function updateTrackControls(){
  for(const id of ['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV'])$(id).disabled=!hasFiles||id==='exportTrackFlags'&&!hasFlagged||id==='exportCandidateKML'&&!hasFlagged||id==='exportCandidateCSV'&&!hasFlagged;
  $('exportExcludedList').disabled=!hasMarked;$('exportExcludedCSV').disabled=!hasMarked;
  $('exportCleanCSV').disabled=!hasFiles;$('exportCleanXYZ').disabled=!hasFiles;
+ if($('exportEraseLog'))$('exportEraseLog').disabled=totalEraseRows(eraseRows)===0&&eraseWholeFiles.size===0&&excludedTracks.size===0;
+ if($('eraseToggle'))$('eraseToggle').disabled=!hasFiles;
 }
 
 function plannedLineTrace(segments,name='Planned line (PTS EDT)',filter=null){
@@ -160,6 +163,155 @@ function planSegmentsNear(metric,range){
  }
  return ranked.map(v=>v.s);
 }
+
+function pointInPolygon(x,y,px,py){
+ let inside=false,n=Math.min(px.length,py.length);
+ for(let i=0,j=n-1;i<n;j=i++){
+  const xi=px[i],yi=py[i],xj=px[j],yj=py[j];
+  const crosses=((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi+1e-30)+xi);
+  if(crosses)inside=!inside;
+ }
+ return inside;
+}
+function totalEraseRows(map){
+ let n=0;for(const ids of map.values())n+=ids instanceof Set?ids.size:ids.length;return n;
+}
+function isPointRemoved(f,i){
+ return excludedTracks.has(f.name)||eraseWholeFiles.has(f.name)||!!eraseRows.get(f.name)?.has(i);
+}
+function collectPolygonSoundings(poly){
+ const px=poly?.x||[],py=poly?.y||[];
+ if(Math.min(px.length,py.length)<3)return new Map();
+ let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+ for(let i=0;i<Math.min(px.length,py.length);i++){minX=Math.min(minX,px[i]);maxX=Math.max(maxX,px[i]);minY=Math.min(minY,py[i]);maxY=Math.max(maxY,py[i]);}
+ const found=new Map();
+ for(const f of files){
+  if(excludedTracks.has(f.name)||eraseWholeFiles.has(f.name))continue;
+  const ids=[];
+  for(let i=0;i<f.n;i++){
+   const x=f.x[i],y=f.y[i];
+   if(!Number.isFinite(x)||!Number.isFinite(y)||x<minX||x>maxX||y<minY||y>maxY)continue;
+   if(!Number.isFinite(f.z1[i])&&!Number.isFinite(f.z2[i]))continue;
+   if(eraseRows.get(f.name)?.has(i))continue;
+   if(pointInPolygon(x,y,px,py))ids.push(i);
+  }
+  if(ids.length)found.set(f.name,ids);
+ }
+ return found;
+}
+function renderErasePanel(){
+ const pendingFiles=[...pendingEraseRows.keys()];
+ const pendingN=totalEraseRows(pendingEraseRows);
+ const committedRows=totalEraseRows(eraseRows);
+ const committedFiles=eraseWholeFiles.size;
+ const mode=$('eraseMode')?.value||'points';
+ cards('eraseSummary',[
+  ['File terdampak (seleksi)',count(pendingFiles.length)],
+  ['Sounding dalam area',count(pendingN)],
+  ['Sounding dihapus (terkonfirmasi)',count(committedRows)],
+  ['EDT dikeluarkan utuh',count(committedFiles)]
+ ]);
+ const rows=pendingFiles.map(name=>{
+  const f=files.find(v=>v.name===name),ids=pendingEraseRows.get(name)||[];
+  const valid=f?f.n:0;
+  const action=mode==='file'?`Seluruh EDT · ${count(valid)} record`:`Area lasso · ${count(ids.length)} sounding`;
+  return `<tr><td><input type="checkbox" data-erase-confirm="${esc(name)}" ${pendingEraseConfirmed.has(name)?'checked':''}></td><td>${esc(name)}</td><td>${esc(roles(f||{family:'Review'}))}</td><td>${count(ids.length)}</td><td>${count(valid)}</td><td>${esc(action)}</td></tr>`;
+ });
+ $('eraseTable').innerHTML=rows.length?table(['Konfirmasi','File EDT','Peran','Sounding terpilih','Total record','Tindakan saat konfirmasi'],rows):'<div class="notice">Belum ada area yang dipilih. Aktifkan eraser, lalu gambar poligon mengelilingi bagian trackline yang ingin dikeluarkan.</div>';
+ $('eraseTable').querySelectorAll('input[data-erase-confirm]').forEach(el=>el.addEventListener('change',()=>{
+  if(el.checked)pendingEraseConfirmed.add(el.dataset.eraseConfirm);else pendingEraseConfirmed.delete(el.dataset.eraseConfirm);
+  renderErasePanel();
+ }));
+ $('eraseConfirm').disabled=pendingEraseConfirmed.size===0;
+ $('eraseUndo').disabled=eraseBatches.length===0;
+ $('eraseReset').disabled=committedRows===0&&committedFiles===0;
+ $('eraseSelectAll').disabled=pendingFiles.length===0;
+ $('eraseClearChecks').disabled=pendingEraseConfirmed.size===0;
+ $('exportEraseLog').disabled=committedRows===0&&committedFiles===0&&excludedTracks.size===0;
+ $('eraseToggle').disabled=files.length===0;
+ $('eraseToggle').textContent=eraseEnabled?'Matikan eraser':'Aktifkan eraser';
+}
+function eraseOverlayTraces(){
+ const traces=[];
+ const add=(map,name,color,size)=>{
+  let x=[],y=[],custom=[];
+  for(const [file,ids] of map){
+   const f=files.find(v=>v.name===file);if(!f)continue;
+   const arr=Array.from(ids),stride=Math.max(1,Math.ceil(arr.length/25000));
+   for(let j=0;j<arr.length;j+=stride){
+    const i=arr[j];x.push(f.x[i]);y.push(f.y[i]);custom.push([file,f.row[i]]);
+   }
+  }
+  if(x.length)traces.push({type:'scattergl',mode:'markers',name,x,y,customdata:custom,marker:{size,color,opacity:.95,line:{width:.5,color:'#fff'}},hovertemplate:'%{customdata[0]}<br>Row EDT %{customdata[1]}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'});
+ };
+ add(eraseRows,'Sudah dikonfirmasi erase','#d12e36',5);
+ add(pendingEraseRows,'Pratinjau area erase','#f0a51a',6);
+ if(eraseWholeFiles.size){
+  const map=new Map();
+  for(const name of eraseWholeFiles){const f=files.find(v=>v.name===name);if(!f)continue;const ids=[];for(let i=0;i<f.n;i++)if(Number.isFinite(f.x[i])&&Number.isFinite(f.y[i])&&(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])))ids.push(i);map.set(name,ids)}
+  add(map,'EDT dikeluarkan utuh','#9d2530',4);
+ }
+ return traces;
+}
+function handleErasePolygon(ev){
+ if(!eraseEnabled)return;
+ const poly=ev?.lassoPoints;
+ if(!poly||!poly.x||!poly.y||Math.min(poly.x.length,poly.y.length)<3){
+  $('eraseStatus').textContent='Poligon tidak terbaca. Coba gambar ulang dengan tool lasso.';
+  return;
+ }
+ pendingEraseRows=collectPolygonSoundings(poly);
+ pendingEraseConfirmed=new Set();
+ const n=totalEraseRows(pendingEraseRows),nf=pendingEraseRows.size;
+ $('eraseStatus').textContent=n?`Pratinjau: ${count(n)} sounding pada ${count(nf)} file EDT. Centang file yang akan diproses, lalu konfirmasi.`:'Tidak ada sounding valid di dalam area. Perbesar atau gambar ulang poligon.';
+ renderErasePanel();
+ renderTrackScreen();
+}
+function confirmErase(){
+ const mode=$('eraseMode').value,batch={mode,rows:new Map(),files:[]};
+ for(const name of pendingEraseConfirmed){
+  if(mode==='file'){
+   if(!eraseWholeFiles.has(name)){eraseWholeFiles.add(name);batch.files.push(name)}
+  }else{
+   const ids=pendingEraseRows.get(name)||[],target=eraseRows.get(name)||new Set(),added=[];
+   for(const i of ids)if(!target.has(i)){target.add(i);added.push(i)}
+   if(added.length){eraseRows.set(name,target);batch.rows.set(name,added)}
+  }
+ }
+ if(batch.files.length||batch.rows.size)eraseBatches.push(batch);
+ const n=totalEraseRows(batch.rows),nf=batch.files.length;
+ $('eraseStatus').textContent=`Erase dikonfirmasi: ${count(n)} sounding pada ${count(batch.rows.size)} file dan ${count(nf)} file EDT utuh. File sumber tidak diubah.`;
+ pendingEraseRows=new Map();pendingEraseConfirmed=new Set();
+ renderErasePanel();updateTrackControls();renderTrackScreen();
+}
+function undoErase(){
+ const b=eraseBatches.pop();if(!b)return;
+ for(const name of b.files)eraseWholeFiles.delete(name);
+ for(const [name,ids] of b.rows){
+  const set=eraseRows.get(name);if(!set)continue;
+  for(const i of ids)set.delete(i);
+  if(!set.size)eraseRows.delete(name);
+ }
+ $('eraseStatus').textContent='Keputusan erase terakhir dibatalkan.';
+ renderErasePanel();updateTrackControls();renderTrackScreen();
+}
+function resetErase(){
+ if(!confirm('Batalkan seluruh keputusan eraser? Pengecualian file dari tabel screening tidak berubah.'))return;
+ eraseRows=new Map();eraseWholeFiles=new Set();pendingEraseRows=new Map();pendingEraseConfirmed=new Set();eraseBatches=[];
+ $('eraseStatus').textContent='Seluruh keputusan eraser dibatalkan.';
+ renderErasePanel();updateTrackControls();renderTrackScreen();
+}
+function exportEraseLog(){
+ const rows=[];
+ for(const f of files){
+  const whole=eraseWholeFiles.has(f.name)||excludedTracks.has(f.name),ids=whole?Array.from({length:f.n},(_,i)=>i):(eraseRows.get(f.name)?[...eraseRows.get(f.name)]:[]);
+  for(const i of ids){
+   if(!Number.isFinite(f.z1[i])&&!Number.isFinite(f.z2[i]))continue;
+   rows.push([f.name,f.row[i],Q.timeText(f.t[i]),f.x[i],f.y[i],f.z1[i],f.z2[i],roles(f),whole?'Seluruh EDT':'Sounding dalam area lasso']);
+  }
+ }
+ csv('SBES_log_erase.csv',['File EDT','EDT physical row','Waktu','Easting (m)','Northing (m)','Depth 1 (m)','Depth 2 (m)','Peran','Tindakan'],rows);
+}
 function renderTrackScreen(){
  if(!trackScreen)return;
  const items=trackScreen.items,flagged=items.filter(m=>m.candidate);
@@ -182,9 +334,14 @@ function renderTrackScreen(){
  });
  const plan=plannedLineTrace(trackScreen.planSegments);
  plan.showlegend=true;
- const mapTraces=trackScreen.planSegmentCount?[...plannedBoundaryTraces(trackScreen.planSegments,trackScreen.planRadius),plan,...traces]:traces;
- plot('screenMap',mapTraces,layout('Screening trackline aktual terhadap koridor planned line',{margin:{l:85,r:20,t:65,b:55}}))
- .then(()=>{$('screenMap').removeAllListeners('plotly_click');$('screenMap').on('plotly_click',e=>{let name=e.points?.[0]?.customdata;if(name)chooseTrack(name,true)})});
+ const mapTraces=trackScreen.planSegmentCount?[...plannedBoundaryTraces(trackScreen.planSegments,trackScreen.planRadius),plan,...traces,...eraseOverlayTraces()]:[...traces,...eraseOverlayTraces()];
+ plot('screenMap',mapTraces,layout('Screening trackline aktual · planned line · eraser',{margin:{l:85,r:20,t:65,b:55},dragmode:eraseEnabled?'lasso':'pan',uirevision:'screen-map'}))
+ .then(()=>{
+  $('screenMap').removeAllListeners('plotly_click');
+  $('screenMap').removeAllListeners('plotly_selected');
+  $('screenMap').on('plotly_click',e=>{let name=e.points?.[0]?.customdata;if(typeof name==='string')chooseTrack(name,true)});
+  $('screenMap').on('plotly_selected',handleErasePolygon);
+ });
  const rows=flagged.sort((a,b)=>a.planCoverage-b.planCoverage)
  .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td><input type="checkbox" data-exclude="${esc(m.file)}" aria-label="Konfirmasi keluarkan ${esc(m.file)}" ${excludedTracks.has(m.file)?'checked':''}></td><td>${esc(m.file)}</td><td style="color:#a36b16"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${count(m.validN)}</td><td>${fmt(m.planCoverage*100,1)}%</td><td>${fmt(m.planP50,1)}</td><td>${fmt(m.planP95,1)}${m.planP95>=m.planMaxSearch?' (≥)':''}</td><td>${fmt(m.planLongestRun,1)}</td><td>${esc(m.reason)}</td></tr>`);
  $('trackTable').innerHTML=flagged.length?table(['Keluarkan?','File EDT / path','Status','Peran','N valid','Coverage koridor (%)','P50 jarak rencana (m)','P95 jarak rencana (m)','Segmen terpanjang dalam koridor (m)','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi benar-benar berada di luar planned line. Penyimpangan lokal beberapa meter tidak otomatis ditandai selama lintasan masih memiliki segmen yang mengikuti koridor rencana. Tetap periksa hasil peta sebelum menetapkan dataset akhir.</div>';
@@ -198,6 +355,7 @@ function renderTrackScreen(){
   });
  });
  updateTrackControls();
+ renderErasePanel();
  if(!selectedTrack||!items.some(m=>m.file===selectedTrack))selectedTrack=flagged[0]?.file||items[0]?.file||null;
  if(selectedTrack)chooseTrack(selectedTrack,false);
  else{$('trackDetailInfo').textContent='Pilih data EDT untuk memulai screening.';Plotly.purge($('trackDetail'))}
@@ -226,6 +384,23 @@ function chooseTrack(name,scroll){
  if(scroll)$('trackDetailInfo').scrollIntoView({behavior:'smooth',block:'center'});
 }
 $('contextRadius').onchange=()=>{if(selectedTrack)chooseTrack(selectedTrack,false)};
+$('eraseToggle').onclick=()=>{
+ eraseEnabled=!eraseEnabled;
+ $('eraseToggle').textContent=eraseEnabled?'Matikan eraser':'Aktifkan eraser';
+ $('eraseStatus').textContent=eraseEnabled?'Eraser aktif: gambar poligon bebas pada peta untuk memilih sounding atau file EDT.':'Eraser nonaktif. Peta kembali ke mode pan/zoom.';
+ if($('screenMap').data)Plotly.relayout($('screenMap'),{dragmode:eraseEnabled?'lasso':'pan'});
+};
+$('eraseMode').onchange=()=>{
+ pendingEraseConfirmed=new Set();
+ $('eraseStatus').textContent=$('eraseMode').value==='file'?'Mode seluruh file: file EDT yang tersentuh poligon akan dikeluarkan utuh setelah dicentang dan dikonfirmasi.':'Mode area: hanya sounding di dalam poligon yang dikeluarkan; bagian lain dari file tetap dipertahankan.';
+ renderErasePanel();
+};
+$('eraseSelectAll').onclick=()=>{pendingEraseConfirmed=new Set(pendingEraseRows.keys());renderErasePanel()};
+$('eraseClearChecks').onclick=()=>{pendingEraseConfirmed.clear();renderErasePanel()};
+$('eraseConfirm').onclick=confirmErase;
+$('eraseUndo').onclick=undoErase;
+$('eraseReset').onclick=resetErase;
+$('exportEraseLog').onclick=exportEraseLog;
 $('planRadius').onchange=()=>{
  if(!files.length||dirty)return;
  const r=Number($('planRadius').value);
@@ -288,12 +463,13 @@ function csvCell(v){
  let s=String(v);if(typeof v==='string'&&/^[=+@-]/.test(s))s="'"+s;
  return '"'+s.replace(/"/g,'""')+'"';
 }
-function exportSoundingCSV(fileList,name,extraStatus=''){
+function exportSoundingCSV(fileList,name,extraStatus='',filterRemoved=false){
  const chunks=['\ufeff'+['File EDT','EDT physical row','Waktu','Easting (m)','Northing (m)','Depth 1 (m)','Depth 2 (m)','Peran','Status screening','Keputusan ekspor'].map(csvCell).join(',')+'\r\n'];
  let n=0;
  for(const f of fileList){
   const m=trackScreen?.items.find(x=>x.file===f.name),status=m?.status||'Tidak dapat dinilai',role=roles(f);
   for(let i=0;i<f.n;i++){
+   if(filterRemoved&&isPointRemoved(f,i))continue;
    if(!Number.isFinite(f.z1[i])&&!Number.isFinite(f.z2[i]))continue;
    chunks.push([f.name,f.row[i],Q.timeText(f.t[i]),f.x[i],f.y[i],f.z1[i],f.z2[i],role,status,extraStatus||'Belum diputuskan'].map(csvCell).join(',')+'\r\n');
    n++;
@@ -302,9 +478,10 @@ function exportSoundingCSV(fileList,name,extraStatus=''){
  if(!n){alert('Tidak ada sounding valid pada kelompok file yang dipilih.');return}
  downloadText(name,chunks,'text/csv;charset=utf-8');
 }
-function exportSoundingXYZ(fileList,name,channel){
+function exportSoundingXYZ(fileList,name,channel,filterRemoved=false){
  const chunks=[],idx=channel===2?2:1;let n=0;
  for(const f of fileList)for(let i=0;i<f.n;i++){
+  if(filterRemoved&&isPointRemoved(f,i))continue;
   const z=idx===1?f.z1[i]:f.z2[i];
   if(!Number.isFinite(z))continue;
   chunks.push(`${f.x[i].toFixed(3)} ${f.y[i].toFixed(3)} ${z.toFixed(3)}\n`);n++;
@@ -393,21 +570,17 @@ $('exportTrackAll').onclick=()=>{
 $('exportCandidateKML').onclick=exportCandidateKML;
 $('exportCandidateCSV').onclick=()=>exportSoundingCSV(fileObjects(candidateMetrics().map(m=>m.file)),'soundings_kandidat_anomali.csv');
 $('exportExcludedList').onclick=()=>{
- const names=[...excludedTracks];
+ const names=[...new Set([...excludedTracks,...eraseWholeFiles])];
  if(!names.length)return;
  downloadText('file_dikonfirmasi_dikeluarkan.txt',['# File yang dikonfirmasi untuk dikeluarkan dari dataset ekspor bersih','# File EDT asli tidak dihapus otomatis.',...names].join('\r\n'));
 };
-$('exportExcludedCSV').onclick=()=>exportSoundingCSV(fileObjects([...excludedTracks]),'soundings_file_dikonfirmasi_dikeluarkan.csv','Dikonfirmasi dikeluarkan');
+$('exportExcludedCSV').onclick=()=>exportSoundingCSV(fileObjects([...new Set([...excludedTracks,...eraseWholeFiles])]),'soundings_file_dikonfirmasi_dikeluarkan.csv','Dikonfirmasi dikeluarkan');
 $('exportCleanCSV').onclick=()=>{
- const keep=files.filter(f=>!excludedTracks.has(f.name));
- if(!keep.length){alert('Semua file ditandai untuk dikeluarkan. Tidak ada dataset bersih yang dapat diekspor.');return}
- exportSoundingCSV(keep,'SBES_dataset_bersih.csv','Dipertahankan');
+ exportSoundingCSV(files,'SBES_dataset_bersih.csv','Dipertahankan',true);
 };
 $('exportCleanXYZ').onclick=()=>{
- const keep=files.filter(f=>!excludedTracks.has(f.name));
- if(!keep.length){alert('Semua file ditandai untuk dikeluarkan. Tidak ada dataset bersih yang dapat diekspor.');return}
  const ch=+$('xyzChannel').value||1;
- exportSoundingXYZ(keep,`SBES_dataset_bersih_Depth${ch}.xyz`,ch);
+ exportSoundingXYZ(files,`SBES_dataset_bersih_Depth${ch}.xyz`,ch,true);
 };
 $('exportCross').onclick=()=>csv('crossing_results.csv',['CrossingID','MainLineID','CrossLineID','MainFile','CrossFile','E','N','Radius_m','MedianSoundingSpacing_m','MaxSoundingsPerSide','MainEdgeRowStart','MainEdgeRowEnd','CrossEdgeRowStart','CrossEdgeRowEnd','Metric','Channel','Order','N','NMain','NCross','NMminus','NMplus','NCminus','NCplus','MeanPooled','SumSquaredDeviations','SampleSD','SE','CI95HalfWidth','CI95Lower','CI95Upper','Local1.96SD','MeanMain','MeanCross','DeltaCrossMinusMain','AbsDelta','SelectedMetricValue','IHO_Limit','Status'],results.map(r=>[r.id,r.m.id,r.c.id,r.mainFile,r.crossFile,r.x,r.y,lastOpt.radius,sourceSpacing(),lastOpt.perSide,r.m.f.row[r.mEdge],r.m.f.row[r.mEdge+1],r.c.f.row[r.cEdge],r.c.f.row[r.cEdge+1],lastOpt.metric,lastOpt.channel,lastOpt.order,r.pts.length,r.nMain,r.nCross,r.nMminus,r.nMplus,r.nCminus,r.nCplus,r.meanDepth,r.sumsq,r.sdLocal,r.se,r.ci95,r.meanDepth-r.ci95,r.meanDepth+r.ci95,r.u95,r.zm,r.zc,r.delta,Math.abs(r.delta),r.value,r.limit,r.status]));
 $('exportPts').onclick=()=>csv('crossing_native_soundings.csv',['CrossingID','Side','SourceFile','EDT_PhysicalRow','Time','E','N','NativeD1','NativeD2','Z_used','SourceChannel','DistanceToCenter','AlongSigned','D2_minus_D1','DeviationFromPooledMean','SquaredDeviation'],results.flatMap(r=>r.pts.map(p=>[r.id,p.side,p.file,p.row,Q.timeText(p.time),p.x,p.y,p.z1,p.z2,p.z,p.source,p.d,p.s,p.z2-p.z1,p.z-r.meanDepth,(p.z-r.meanDepth)**2])));

@@ -250,65 +250,156 @@ function gridNearestStats(from,to,tol){
  }
  return {coverage:ds.length?matched/ds.length:0,medianDistance:median(ds.filter(Number.isFinite))};
 }
-function screenTracks(files,mainFamily='NS'){
- const out=files.map(f=>{
-  const m=trackMetrics(f);m.role=f.family==='Review'?'Review':f.family===mainFamily?'Main':'Cross';return m;
- });
- const medLen={NS:median(out.filter(m=>m.detectedFamily==='NS'&&m.pathLength>0).map(m=>m.pathLength)),
-               EW:median(out.filter(m=>m.detectedFamily==='EW'&&m.pathLength>0).map(m=>m.pathLength))};
- const medN={NS:median(out.filter(m=>m.detectedFamily==='NS'&&m.validN>0).map(m=>m.validN)),
-             EW:median(out.filter(m=>m.detectedFamily==='EW'&&m.validN>0).map(m=>m.validN))};
- const spacings=out.map(m=>m.spacing).filter(v=>Number.isFinite(v)&&v>0);
- const duplicateTolerance=Math.min(1.5,Math.max(.5,2*(median(spacings)||.5)));
- const spreadThreshold={};
- for(const fam of ['NS','EW']){
-  const a=out.filter(m=>m.detectedFamily===fam&&Number.isFinite(m.p95CrossTrack)).map(m=>m.p95CrossTrack);
-  const med=median(a),mad=median(a.map(v=>Math.abs(v-med)));
-  spreadThreshold[fam]=Math.max(1.5,Number.isFinite(med)?med*3:1.5,Number.isFinite(med)&&Number.isFinite(mad)?med+3*1.4826*mad:1.5);
- }
- for(const m of out){
-  const ref=medLen[m.detectedFamily],refN=medN[m.detectedFamily];
-  m.lengthRatio=Number.isFinite(ref)&&ref>0?m.pathLength/ref:NaN;
-  m.pointRatio=Number.isFinite(refN)&&refN>0?m.validN/refN:NaN;
-  if(m.validN<10||!(m.pathLength>0))m.reasons.push('Geometri tidak cukup / sangat sedikit sounding valid');
-  if(m.role==='Review'||m.detectedFamily==='Review')m.reasons.push('Orientasi aktual campuran atau belum masuk kelas Main/Cross');
-  if(Number.isFinite(m.lengthRatio)&&m.lengthRatio<.25)m.reasons.push('Lintasan jauh lebih pendek daripada median lajur sejenis');
-  if(Number.isFinite(m.pointRatio)&&m.pointRatio<.25)m.reasons.push('Jumlah sounding valid jauh lebih sedikit daripada median lajur sejenis');
-  if(m.segmentCount>=4||(m.segmentCount>=2&&m.largestSegmentShare<.70))m.reasons.push('Lintasan terfragmentasi / banyak jeda');
-  if(Number.isFinite(m.straightness)&&m.straightness<.90)m.reasons.push('Lintasan melengkung atau berbalik (straightness rendah)');
-  if(m.dominantFraction<.80)m.reasons.push('Arah lintasan tidak konsisten terhadap orientasi dominan');
-  const crossLimit=spreadThreshold[m.detectedFamily]||1.5;
-  if(Number.isFinite(m.p95CrossTrack)&&m.p95CrossTrack>crossLimit)m.reasons.push('Sebaran menyamping merupakan pencilan terhadap lajur sejenis');
-  m.crossTrackLimit=crossLimit;
- }
- // Search for near-identical occupations. Bounding boxes prune unrelated files first.
- for(let i=0;i<out.length;i++)for(let j=i+1;j<out.length;j++){
-  const a=out[i],b=out[j];
-  if(!a.sample.length||!b.sample.length||a.detectedFamily==='Review'||a.detectedFamily!==b.detectedFamily)continue;
-  if(a.maxX+duplicateTolerance<b.minX||b.maxX+duplicateTolerance<a.minX||
-     a.maxY+duplicateTolerance<b.minY||b.maxY+duplicateTolerance<a.minY)continue;
-  const ab=gridNearestStats(a.sample,b.sample,duplicateTolerance);
-  const ba=gridNearestStats(b.sample,a.sample,duplicateTolerance);
-  if(ab.coverage>=.85&&ba.coverage>=.85&&ab.medianDistance<=duplicateTolerance&&ba.medianDistance<=duplicateTolerance){
-   a.duplicateWith.push(b.file);b.duplicateWith.push(a.file);
-  }else{
-   // A short track lying almost entirely on a longer occupation may be a duplicate fragment.
-   const shortIsA=a.pathLength<=b.pathLength,short=shortIsA?a:b,long=shortIsA?b:a;
-   const s2l=shortIsA?ab:ba,l2s=shortIsA?ba:ab;
-   if(s2l.coverage>=.85&&l2s.coverage>=.20&&l2s.coverage<.85){
-    short.overlapWith.push(long.file);
-   }
+
+function pointSegmentDistance2(px,py,s){
+ const vx=s.bx-s.ax,vy=s.by-s.ay,den=vx*vx+vy*vy;
+ const t=den>0?Math.max(0,Math.min(1,((px-s.ax)*vx+(py-s.ay)*vy)/den)):0;
+ const dx=px-(s.ax+t*vx),dy=py-(s.ay+t*vy);
+ return dx*dx+dy*dy;
+}
+function buildPlannedIndex(files,radius=10){
+ const segments=[],seen=new Set(),planFiles=new Set();
+ for(const f of files){
+  const p=f.p||[];
+  if(p.length<2)continue;
+  planFiles.add(f.name);
+  for(let i=0;i<p.length-1;i++){
+   const a=p[i],b=p[i+1];
+   if(!a||!b||![a[0],a[1],b[0],b[1]].every(Number.isFinite))continue;
+   const dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);
+   if(len<0.5)continue;
+   const ka=Math.round(a[0]*10)+','+Math.round(a[1]*10);
+   const kb=Math.round(b[0]*10)+','+Math.round(b[1]*10);
+   const key=ka<kb?ka+'|'+kb:kb+'|'+ka;
+   if(seen.has(key))continue;
+   seen.add(key);
+   segments.push({
+    ax:a[0],ay:a[1],bx:b[0],by:b[1],dx,dy,len,
+    ux:dx/len,uy:dy/len,
+    minX:Math.min(a[0],b[0]),maxX:Math.max(a[0],b[0]),
+    minY:Math.min(a[1],b[1]),maxY:Math.max(a[1],b[1]),
+    sources:[f.name]
+   });
   }
  }
- for(const m of out){
-  if(m.duplicateWith.length)m.reasons.unshift('Potensi file duplikat / lintasan hampir berimpit');
-  if(m.overlapWith.length)m.reasons.push('Potensi file pendek yang bertumpang tindih dengan lajur lebih panjang');
-  m.status=m.duplicateWith.length?'Potensi duplikat':m.reasons.length?'Perlu ditinjau':'Normal';
+ const cellSize=50,grid=new Map();
+ for(let i=0;i<segments.length;i++){
+  const s=segments[i],steps=Math.max(1,Math.ceil(s.len/(cellSize*.5)));
+  let last='';
+  for(let j=0;j<=steps;j++){
+   const t=j/steps,x=s.ax+t*s.dx,y=s.ay+t*s.dy;
+   const key=Math.floor(x/cellSize)+','+Math.floor(y/cellSize);
+   if(key===last)continue;
+   last=key;
+   let a=grid.get(key);if(!a)grid.set(key,a=[]);a.push(i);
+  }
+ }
+ return {
+  segments,grid,cellSize,planFiles:planFiles.size,
+  maxSearchDistance:Math.max(100,Math.min(300,radius*5)),
+  stamps:new Uint32Array(segments.length),queryStamp:0
+ };
+}
+function nearestPlannedDistance(x,y,ux,uy,index){
+ if(!index.segments.length||!Number.isFinite(ux)||!Number.isFinite(uy))return Infinity;
+ const cell=index.cellSize,cx=Math.floor(x/cell),cy=Math.floor(y/cell);
+ const r=Math.ceil(index.maxSearchDistance/cell)+1;
+ let best2=index.maxSearchDistance*index.maxSearchDistance,found=false;
+ let stamp=++index.queryStamp;
+ if(stamp>=4294967295){index.stamps.fill(0);index.queryStamp=stamp=1}
+ for(let dx=-r;dx<=r;dx++)for(let dy=-r;dy<=r;dy++){
+  const a=index.grid.get((cx+dx)+','+(cy+dy));if(!a)continue;
+  for(const id of a){
+   if(index.stamps[id]===stamp)continue;
+   index.stamps[id]=stamp;
+   const s=index.segments[id];
+   // A perpendicular crossing of a planned line is not treated as following that line.
+   const alignment=Math.abs(ux*s.ux+uy*s.uy);
+   if(alignment<0.75)continue;
+   const d2=pointSegmentDistance2(x,y,s);
+   if(d2<best2){best2=d2;found=true}
+  }
+ }
+ return found?Math.sqrt(best2):Infinity;
+}
+function plannedRouteMetrics(f,index,radius){
+ const ids=[];
+ for(let i=0;i<f.n;i++)if(Number.isFinite(f.x[i])&&Number.isFinite(f.y[i]))ids.push(i);
+ if(!index.segments.length||!ids.length){
+  return {planSampleN:0,planMatchedN:0,planCoverage:0,planP50:NaN,planP95:NaN,
+   planLongestRun:0,planOnLength:0,planPathLength:0,planRadius:radius,
+   planMaxSearch:index.maxSearchDistance,planStatus:index.segments.length?'Tidak dapat dinilai':'Planned line tidak tersedia'};
+ }
+ const stride=Math.max(1,Math.ceil(ids.length/1500)),take=[];
+ for(let j=0;j<ids.length;j+=stride)take.push(ids[j]);
+ const last=ids[ids.length-1];if(take[take.length-1]!==last)take.push(last);
+ const ds=[],inside=[];
+ let matched=0,pathLength=0,onLength=0,run=0,longestRun=0;
+ const spacing=Number.isFinite(f.spacing)&&f.spacing>0?f.spacing:.5;
+ const spacing95=Number.isFinite(f.spacingP95)&&f.spacingP95>0?f.spacingP95:spacing;
+ const maxStep=Math.max(4*spacing,3*spacing95,.5);
+ for(let j=0;j<take.length;j++){
+  const i=take[j],prev=take[Math.max(0,j-1)],next=take[Math.min(take.length-1,j+1)];
+  let tx=f.x[next]-f.x[prev],ty=f.y[next]-f.y[prev],tn=Math.hypot(tx,ty);
+  if(!(tn>1e-8)){
+   if(j<take.length-1){tx=f.x[take[j+1]]-f.x[i];ty=f.y[take[j+1]]-f.y[i];tn=Math.hypot(tx,ty)}
+   if(!(tn>1e-8)&&j>0){tx=f.x[i]-f.x[take[j-1]];ty=f.y[i]-f.y[take[j-1]];tn=Math.hypot(tx,ty)}
+  }
+  const d=tn>1e-8?nearestPlannedDistance(f.x[i],f.y[i],tx/tn,ty/tn,index):Infinity;
+  const capped=Number.isFinite(d)?d:index.maxSearchDistance;
+  ds.push(capped);
+  const hit=Number.isFinite(d)&&d<=radius;
+  inside.push(hit);if(hit)matched++;
+  if(j>0){
+   const pi=take[j-1],rowGap=f.row[i]-f.row[pi],gap=Math.hypot(f.x[i]-f.x[pi],f.y[i]-f.y[pi]);
+   const contiguous=rowGap>0&&rowGap<=stride*2.5&&gap<=maxStep*rowGap*1.8;
+   if(contiguous){
+    pathLength+=gap;
+    if(hit&&inside[j-1]){onLength+=gap;run+=gap;longestRun=Math.max(longestRun,run)}
+    else run=0;
+   }else run=0;
+  }
+ }
+ const coverage=take.length?matched/take.length:0;
+ const minRun=Math.max(50,4*radius);
+ const meaningful=longestRun>=minRun||coverage>=.15;
+ return {
+  planSampleN:take.length,planMatchedN:matched,planCoverage:coverage,
+  planP50:quant(ds,.5),planP95:quant(ds,.95),planLongestRun:longestRun,
+  planOnLength:onLength,planPathLength:pathLength,planRadius:radius,
+  planMaxSearch:index.maxSearchDistance,
+  planStatus:meaningful?'Masuk planned line':'Di luar planned line'
+ };
+}
+function screenTracks(files,mainFamily='NS',planRadius=10){
+ const radius=Number.isFinite(+planRadius)&&+planRadius>0?+planRadius:10;
+ const index=buildPlannedIndex(files,radius);
+ const out=files.map(f=>{
+  const m=trackMetrics(f);
+  m.role=f.family==='Review'?'Review':f.family===mainFamily?'Main':'Cross';
+  const p=plannedRouteMetrics(f,index,radius);
+  Object.assign(m,p);
+  m.status=p.planStatus;
+  m.candidate=m.status==='Di luar planned line';
+  m.reasons=[];
+  if(m.status==='Di luar planned line'){
+   m.reasons.push(`Lintasan tidak memiliki segmen bermakna yang mengikuti planned line dalam radius ${radius.toFixed(1)} m (coverage ${(m.planCoverage*100).toFixed(1)}%; segmen terpanjang ${m.planLongestRun.toFixed(1)} m).`);
+  }else if(m.status==='Planned line tidak tersedia'){
+   m.reasons.push('Tidak ada geometri planned line PTS pada seluruh file EDT yang dimuat.');
+  }else if(m.status==='Tidak dapat dinilai'){
+   m.reasons.push('Koordinat aktual tidak cukup untuk evaluasi.');
+  }
   m.reason=m.reasons.join('; ');
   delete m.sample;
- }
- return {items:out,duplicateTolerance,medianLength:medLen};
+  return m;
+ });
+ return {
+  items:out,planSegments:index.segments,planSegmentCount:index.segments.length,
+  planFileCount:index.planFiles,planRadius:radius,
+  maxSearchDistance:index.maxSearchDistance
+ };
 }
+
 
 g.SBES={orders,parse,group,crossings,evaluate,stats,pooled,quant,timeText,screenTracks};
 })(typeof globalThis!=='undefined'?globalThis:this);

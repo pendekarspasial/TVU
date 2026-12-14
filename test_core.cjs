@@ -65,23 +65,54 @@ assert(all.pts.every(p=>p.d<=5));
 assert.equal(Q.evaluate(hit,{...o,radius:1,perSide:null})[0].status,'Dalam batas');
 let actual=null;if(process.argv[2]){actual=Q.parse(fs.readFileSync(process.argv[2],'utf8'),'sample.EDT');assert.equal(actual.n,7215);assert.equal(actual.valid1,6714);assert.equal(actual.valid2,6970);assert.equal(actual.paired,6619);assert(Math.abs(actual.spacing-.454)<.02);}
 
-// File-level anomaly screening is advisory only; it never edits or removes files.
-const screen=Q.screenTracks([m0,c0,rep],'NS');
-const sm=screen.items.find(x=>x.file===m0.name);
-const sc=screen.items.find(x=>x.file===c0.name);
-const sr=screen.items.find(x=>x.file===rep.name);
-assert.equal(sm.status,'Normal');
-assert.equal(sc.status,'Potensi duplikat');
-assert(sr.duplicateWith.includes(c0.name));
-assert(sc.duplicateWith.includes(rep.name));
-let shortLine=Q.parse(head([[310000,9240000-2],[310000,9240000+2]])+
- Array.from({length:5},(_,i)=>row(310000,9239998+i*1,5,i)).join('\n'),'short.EDT');
-let screenShort=Q.screenTracks([m0,shortLine],'NS').items.find(x=>x.file===shortLine.name);
-assert(screenShort.reasons.some(x=>x.includes('lebih pendek')));
-let diagonal=Q.parse(head([[320000,9240000],[320010,9240010]])+
- Array.from({length:11},(_,i)=>row(320000+i,9240000+i,5,i)).join('\n'),'diagonal_review.EDT');
-let screenReview=Q.screenTracks([m0,c0,diagonal],'NS').items.find(x=>x.file===diagonal.name);
-assert.equal(screenReview.detectedFamily,'Review');
-assert.notEqual(screenReview.status,'Normal');
+// Planned-line corridor screening is advisory and never edits/removes source files.
+const screen=Q.screenTracks([m,c],'NS',10);
+const sm=screen.items.find(x=>x.file===m.name);
+const sc=screen.items.find(x=>x.file===c.name);
+assert.equal(sm.status,'Masuk planned line');
+assert.equal(sc.status,'Masuk planned line');
+assert(sm.planCoverage>.95&&sc.planCoverage>.95);
+assert(screen.planSegmentCount>=2);
+
+// A brief excursion outside the corridor is tolerated when the track returns.
+const devHead=head([[400000,0],[400000,1000]]);
+const devRows=[];
+for(let i=0;i<=1000;i++){
+ let x=400005;
+ if(i>=480&&i<=500)x=400020; // 20 m from planned line for only 21 m, then returns
+ devRows.push(row(x,i,5,i));
+}
+const deviating=Q.parse(devHead+devRows.join('\n'),'temporary_deviation.EDT');
+const devResult=Q.screenTracks([deviating],'NS',10).items[0];
+assert.equal(devResult.status,'Masuk planned line');
+assert(devResult.planCoverage>.95);
+
+// A track that only crosses a planned line perpendicularly is not treated as
+// following that route.
+const routeVertical=Q.parse(head([[500000,0],[500000,1000]])+
+ Array.from({length:1001},(_,i)=>row(499500+i,500,5,i)).join('\n'),'perpendicular_crossing.EDT');
+const routeResult=Q.screenTracks([routeVertical],'NS',10).items[0];
+assert.equal(routeResult.status,'Di luar planned line');
+assert.equal(routeResult.candidate,true);
+assert(routeResult.planCoverage<.01);
+
+// A file can be checked against the project-wide planned network even when
+// its own header does not contain PTS waypoints.
+const noOwnPlan=Q.parse(head([[310000,9240000],[310000,9240040]]).replace(/^PTS .*$/gm,'')+
+ Array.from({length:41},(_,i)=>row(310000,9239980+i,4,i)).join('\n'),'no_own_plan.EDT');
+const withPlan=Q.parse(head([[299980,9240000],[300020,9240000]])+
+ Array.from({length:40},(_,i)=>row(299980.5+i,9240005.5,4.2,i)).join('\n'),'planned_route.EDT');
+const sharedNetwork=Q.screenTracks([noOwnPlan,withPlan],'NS',10);
+assert.equal(sharedNetwork.items.find(x=>x.file===noOwnPlan.name).status,'Di luar planned line');
+assert.equal(sharedNetwork.items.find(x=>x.file===withPlan.name).status,'Masuk planned line');
+
+// Without any PTS network the app must say it cannot assess, not flag all files.
+const noPlanAll=Q.parse(head([[310000,9240000],[310000,9240040]]).replace(/^PTS .*$/gm,'')+
+ Array.from({length:41},(_,i)=>row(310000,9239980+i,4,i)).join('\n'),'no_plan_all.EDT');
+const unavailable=Q.screenTracks([noPlanAll],'NS',10).items[0];
+assert.equal(unavailable.status,'Planned line tidak tersedia');
+assert.equal(unavailable.candidate,false);
+
+
 
 console.log(JSON.stringify({synthetic:{crossings:hit.length,selected:res.pts.map(p=>[p.side,p.x,p.y,p.z]),delta:res.delta,status:res.status},actual:actual?{n:actual.n,valid1:actual.valid1,valid2:actual.valid2,paired:actual.paired,family:actual.family,medianSpacing:actual.spacing}:null},null,2));

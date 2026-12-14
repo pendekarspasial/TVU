@@ -103,40 +103,91 @@ function trackTrace(f,color,label,width=1.4,showlegend=false){
   opacity:.95,showlegend,hovertemplate:esc(f.name)+'<br>Row EDT %{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
 }
 function updateTrackControls(){
- const flagged=trackScreen?.items.filter(m=>m.status!=='Normal')||[];
+ const flagged=trackScreen?.items.filter(m=>m.candidate)||[];
  const marked=excludedTracks.size;
  if(trackScreen)cards('trackSummary',[
   ['File EDT',count(trackScreen.items.length)],
-  ['Normal',count(trackScreen.items.length-flagged.length)],
-  ['Perlu ditinjau',count(flagged.filter(m=>m.status==='Perlu ditinjau').length)],
-  ['Potensi duplikat',count(flagged.filter(m=>m.status==='Potensi duplikat').length)],
+  ['Masuk planned line',count(trackScreen.items.filter(m=>m.status==='Masuk planned line').length)],
+  ['Di luar planned line',count(flagged.length)],
+  ['Tidak dapat dinilai',count(trackScreen.items.filter(m=>m.status==='Planned line tidak tersedia'||m.status==='Tidak dapat dinilai').length)],
+  ['File dengan PTS',count(trackScreen.planFileCount)],
+  ['Segmen planned line',count(trackScreen.planSegmentCount)],
+  ['Radius koridor',fmt(trackScreen.planRadius,1)+' m'],
   ['Dikonfirmasi dikeluarkan',count(marked)]
  ]);
  const hasFlagged=flagged.length>0,hasFiles=files.length>0,hasMarked=marked>0;
- for(const id of ['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV'])$(id).disabled=!hasFlagged;
+ for(const id of ['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV'])$(id).disabled=!hasFiles||id==='exportTrackFlags'&&!hasFlagged||id==='exportCandidateKML'&&!hasFlagged||id==='exportCandidateCSV'&&!hasFlagged;
  $('exportExcludedList').disabled=!hasMarked;$('exportExcludedCSV').disabled=!hasMarked;
  $('exportCleanCSV').disabled=!hasFiles;$('exportCleanXYZ').disabled=!hasFiles;
 }
+
+function plannedLineTrace(segments,name='Planned line (PTS EDT)',filter=null){
+ const x=[],y=[];
+ for(const s of segments||[]){
+  if(filter&&!filter(s))continue;
+  x.push(s.ax,s.bx,null);y.push(s.ay,s.by,null);
+ }
+ return {type:'scattergl',mode:'lines',name,x,y,line:{color:'#294b59',width:1.5,dash:'dash'},hoverinfo:'skip'};
+}
+
+function plannedBoundaryTraces(segments,radius){
+ const leftX=[],leftY=[],rightX=[],rightY=[];
+ for(const s of segments||[]){
+  const nx=-(s.by-s.ay)/s.len,ny=(s.bx-s.ax)/s.len;
+  leftX.push(s.ax+nx*radius,s.bx+nx*radius,null);
+  leftY.push(s.ay+ny*radius,s.by+ny*radius,null);
+  rightX.push(s.ax-nx*radius,s.bx-nx*radius,null);
+  rightY.push(s.ay-ny*radius,s.by-ny*radius,null);
+ }
+ return [
+  {type:'scattergl',mode:'lines',name:`Batas koridor +${fmt(radius,0)} m`,x:leftX,y:leftY,line:{color:'#b9cbd1',width:1,dash:'dot'},hoverinfo:'skip'},
+  {type:'scattergl',mode:'lines',name:`Batas koridor −${fmt(radius,0)} m`,x:rightX,y:rightY,line:{color:'#b9cbd1',width:1,dash:'dot'},hoverinfo:'skip'}
+ ];
+}
+function planSegmentsNear(metric,range){
+ const segs=trackScreen?.planSegments||[],pad=Math.max(100,range),ranked=[];
+ for(const s of segs){
+  const box={minX:s.minX,maxX:s.maxX,minY:s.minY,maxY:s.maxY};
+  const d=bboxGap(metric,box);
+  if(d<=pad)ranked.push({s,d});
+ }
+ if(!ranked.length&&segs.length){
+  for(const s of segs){
+   const box={minX:s.minX,maxX:s.maxX,minY:s.minY,maxY:s.maxY};
+   ranked.push({s,d:bboxGap(metric,box)});
+  }
+  ranked.sort((a,b)=>a.d-b.d);ranked.splice(8);
+ }
+ return ranked.map(v=>v.s);
+}
 function renderTrackScreen(){
  if(!trackScreen)return;
- const items=trackScreen.items,flagged=items.filter(m=>m.status!=='Normal');
+ const items=trackScreen.items,flagged=items.filter(m=>m.candidate);
  const groups=[
-  {name:'Main · normal',color:'#8799a7',test:m=>m.status==='Normal'&&m.role==='Main'},
-  {name:'Cross · normal',color:'#28a6b7',test:m=>m.status==='Normal'&&m.role==='Cross'},
-  {name:'Perlu ditinjau',color:'#d28b25',test:m=>m.status==='Perlu ditinjau'},
-  {name:'Potensi duplikat',color:'#c83b42',test:m=>m.status==='Potensi duplikat'}
+  {name:'Main · masuk planned line',color:'#8799a7',test:m=>m.status==='Masuk planned line'&&m.role==='Main'},
+  {name:'Cross · masuk planned line',color:'#28a6b7',test:m=>m.status==='Masuk planned line'&&m.role==='Cross'},
+  {name:'Review · masuk planned line',color:'#7185b5',test:m=>m.status==='Masuk planned line'&&m.role==='Review'},
+  {name:'Di luar planned line',color:'#d28b25',test:m=>m.candidate},
+  {name:'Tidak dapat dinilai',color:'#aeb9c1',test:m=>m.status!=='Masuk planned line'&&!m.candidate}
  ];
  const byName=new Map(items.map(m=>[m.file,m]));
  const traces=groups.map(g=>{
   let x=[],y=[],custom=[];
-  for(const f of files){const m=byName.get(f.name);if(!m||!g.test(m))continue;const p=screenFilePoints(f,220);for(let i=0;i<p.x.length;i++){x.push(p.x[i]);y.push(p.y[i]);custom.push(f.name)}}
-  return {type:'scattergl',mode:'markers',name:g.name,x,y,customdata:custom,marker:{size:3,color:g.color,opacity:.8},hovertemplate:'%{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
+  for(const f of files){
+   const m=byName.get(f.name);if(!m||!g.test(m))continue;
+   const p=screenFilePoints(f,220);
+   for(let i=0;i<p.x.length;i++){x.push(p.x[i]);y.push(p.y[i]);custom.push(f.name)}
+  }
+  return {type:'scattergl',mode:'markers',name:g.name,x,y,customdata:custom,marker:{size:3,color:g.color,opacity:.82},hovertemplate:'%{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
  });
- plot('screenMap',traces,layout('Pemeriksaan anomali trackline aktual · pilih kandidat untuk melihat konteks sekitar',{margin:{l:85,r:20,t:65,b:55}}))
+ const plan=plannedLineTrace(trackScreen.planSegments);
+ plan.showlegend=true;
+ const mapTraces=trackScreen.planSegmentCount?[...plannedBoundaryTraces(trackScreen.planSegments,trackScreen.planRadius),plan,...traces]:traces;
+ plot('screenMap',mapTraces,layout('Screening trackline aktual terhadap koridor planned line',{margin:{l:85,r:20,t:65,b:55}}))
  .then(()=>{$('screenMap').removeAllListeners('plotly_click');$('screenMap').on('plotly_click',e=>{let name=e.points?.[0]?.customdata;if(name)chooseTrack(name,true)})});
- const rows=flagged.sort((a,b)=>(a.status==='Potensi duplikat'?-1:1)-(b.status==='Potensi duplikat'?-1:1)||a.pathLength-b.pathLength)
- .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td><input type="checkbox" data-exclude="${esc(m.file)}" aria-label="Konfirmasi keluarkan ${esc(m.file)}" ${excludedTracks.has(m.file)?'checked':''}></td><td>${esc(m.file)}</td><td style="color:${m.status==='Potensi duplikat'?'#bd3030':'#a36b16'}"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${esc(m.detectedFamily||'Review')}</td><td>${count(m.validN)}</td><td>${fmt(m.pathLength,1)}</td><td>${fmt(m.straightness,3)}</td><td>${fmt(m.dominantFraction*100,1)}%</td><td>${fmt(m.p95CrossTrack,2)}</td><td>${m.segmentCount}</td><td>${esc([...m.duplicateWith,...m.overlapWith].join(' | ')||'—')}</td><td>${esc(m.reason)}</td></tr>`);
- $('trackTable').innerHTML=flagged.length?table(['Keluarkan?','File EDT / path','Status','Peran','Orientasi otomatis','N valid','Panjang (m)','Straightness','Konsistensi arah','P95 deviasi sumbu (m)','Segmen','File berimpit / terkait','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi anomali berdasarkan pemeriksaan otomatis. Ini bukan jaminan seluruh lintasan valid; tetap periksa peta dan katalog.</div>';
+ const rows=flagged.sort((a,b)=>a.planCoverage-b.planCoverage)
+ .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td><input type="checkbox" data-exclude="${esc(m.file)}" aria-label="Konfirmasi keluarkan ${esc(m.file)}" ${excludedTracks.has(m.file)?'checked':''}></td><td>${esc(m.file)}</td><td style="color:#a36b16"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${count(m.validN)}</td><td>${fmt(m.planCoverage*100,1)}%</td><td>${fmt(m.planP50,1)}</td><td>${fmt(m.planP95,1)}${m.planP95>=m.planMaxSearch?' (≥)':''}</td><td>${fmt(m.planLongestRun,1)}</td><td>${esc(m.reason)}</td></tr>`);
+ $('trackTable').innerHTML=flagged.length?table(['Keluarkan?','File EDT / path','Status','Peran','N valid','Coverage koridor (%)','P50 jarak rencana (m)','P95 jarak rencana (m)','Segmen terpanjang dalam koridor (m)','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi benar-benar berada di luar planned line. Penyimpangan lokal beberapa meter tidak otomatis ditandai selama lintasan masih memiliki segmen yang mengikuti koridor rencana. Tetap periksa hasil peta sebelum menetapkan dataset akhir.</div>';
  $('trackTable').querySelectorAll('tr[data-file]').forEach(e=>e.addEventListener('click',()=>chooseTrack(e.dataset.file,true)));
  $('trackTable').querySelectorAll('input[data-exclude]').forEach(e=>{
   e.addEventListener('click',ev=>ev.stopPropagation());
@@ -158,25 +209,34 @@ function chooseTrack(name,scroll){
  const rawRange=Number($('contextRadius')?.value)||50,range=Math.max(5,Math.min(1000,rawRange));
  const neighbors=nearbyTracks(f,range);
  const traces=[],shownRoles=new Set();
+ const nearbyPlans=planSegmentsNear(m,range);
+ if(nearbyPlans.length)traces.push(...plannedBoundaryTraces(nearbyPlans,m.planRadius),plannedLineTrace(nearbyPlans,'Planned line sekitar'));
  for(const n of neighbors){
-  const color=n.role==='Main'?'#7f909d':n.role==='Cross'?'#32a9bd':'#d28b25';
+  const color=n.role==='Main'?'#7f909d':n.role==='Cross'?'#32a9bd':'#8a83b5';
   const label=n.role==='Main'?'Main sekitar':n.role==='Cross'?'Cross sekitar':'Review sekitar';
-  const nf=n.file;
-  traces.push(trackTrace(nf,color,label,1.2,!shownRoles.has(n.role)));shownRoles.add(n.role);
+  traces.push(trackTrace(n.file,color,label,1.2,!shownRoles.has(n.role)));shownRoles.add(n.role);
  }
- const selectedColor='#f0bd18';
- traces.push(trackTrace(f,selectedColor,'File kandidat · '+f.name,3,true));
- const partners=neighbors.filter(n=>n.partner).map(n=>n.file.name);
- const neighborList=neighbors.slice(0,18).map(n=>`${esc(n.file.name)} (${Number.isFinite(n.distance)?fmt(n.distance,1)+' m':'duplikat/overlap'})`).join('<br>');
+ const selectedColor=m.candidate?'#d28b25':'#f0bd18';
+ traces.push(trackTrace(f,selectedColor,'File terpilih · '+f.name,3,true));
+ const neighborList=neighbors.slice(0,18).map(n=>`${esc(n.file.name)} (${Number.isFinite(n.distance)?fmt(n.distance,1)+' m':'terkait'})`).join('<br>');
  const marked=excludedTracks.has(name);
- $('trackDetailInfo').innerHTML=`<b>${esc(m.file)}</b> · <span style="font-weight:700;color:${m.status==='Potensi duplikat'?'#bd3030':m.status==='Normal'?'#16834b':'#a36b16'}">${esc(m.status)}</span><br>Peran: ${esc(m.role)} · Orientasi otomatis: ${esc(m.detectedFamily||'Review')} · Record: ${count(m.n)} · Sounding valid: ${count(m.validN)}<br>Panjang lintasan: ${fmt(m.pathLength,2)} m · Straightness: ${fmt(m.straightness,3)} · Konsistensi arah: ${fmt(m.dominantFraction*100,1)}% · P95 deviasi sumbu: ${fmt(m.p95CrossTrack,2)} m · Segmen: ${m.segmentCount}<br><b>Jalur sekitar:</b> ${neighbors.length} file ditampilkan (maks. 40 jalur terdekat) dalam jangkauan ${fmt(range,1)} m. File kandidat ditampilkan kuning; Main sekitar abu-abu; Cross sekitar toska; Review sekitar oranye.${partners.length?'<br><b>Pasangan overlap/duplikat:</b> '+partners.map(esc).join(' | '):''}<br><b>File di sekitar:</b><br>${neighborList||'Tidak ditemukan jalur lain dalam jangkauan ini.'}<br><b>Keputusan:</b> ${marked?'Dikonfirmasi untuk dikeluarkan dari ekspor dataset bersih.':'Belum dikonfirmasi; file tetap dipertahankan.'}<br><span class="hint">Sounding dan koordinat asli tidak diubah. Centang pada tabel untuk mengonfirmasi pengecualian.</span>`;
- plot('trackDetail',traces,layout('Konteks spasial · kandidat kuning dan jalur sekitar',{margin:{l:85,r:20,t:60,b:55}}));
+ const statusColor=m.candidate?'#b87918':m.status==='Masuk planned line'?'#16834b':'#71808b';
+ $('trackDetailInfo').innerHTML=`<b>${esc(m.file)}</b> · <span style="font-weight:700;color:${statusColor}">${esc(m.status)}</span><br>Peran aktual: ${esc(m.role)} · Orientasi: ${esc(m.detectedFamily||'Review')} · Record: ${count(m.n)} · Sounding valid: ${count(m.validN)}<br><b>Evaluasi planned line:</b> radius ${fmt(m.planRadius,1)} m · coverage ${fmt(m.planCoverage*100,1)}% (${count(m.planMatchedN)} dari ${count(m.planSampleN)} sampel) · P50 jarak ${fmt(m.planP50,1)} m · P95 jarak ${fmt(m.planP95,1)} m · segmen terpanjang dalam koridor ${fmt(m.planLongestRun,1)} m.<br>Panjang lintasan aktual: ${fmt(m.pathLength,1)} m · Planned segments dalam proyek: ${count(trackScreen.planSegmentCount)}.<br><b>Garis putus-putus:</b> planned line dari metadata PTS EDT. <b>File kandidat:</b> ${m.candidate?'terindikasi tidak mengikuti planned line':'masih memiliki segmen yang mengikuti planned line'}.<br><b>Jalur aktual sekitar:</b> ${neighbors.length} file ditampilkan (maks. 40) dalam jangkauan ${fmt(range,1)} m. File terpilih ditampilkan kuning/oranye; Main sekitar abu-abu; Cross sekitar toska; Review sekitar ungu.<br><b>File di sekitar:</b><br>${neighborList||'Tidak ditemukan jalur aktual lain dalam jangkauan ini.'}<br><b>Keputusan:</b> ${marked?'Dikonfirmasi untuk dikeluarkan dari dataset ekspor bersih.':'Belum dikonfirmasi; file tetap dipertahankan.'}<br><span class="hint">Sounding dan koordinat asli tidak diubah. Centang pada tabel hanya mengatur pengecualian saat ekspor.</span>`;
+ plot('trackDetail',traces,layout('Konteks spasial · aktual terhadap planned line',{margin:{l:85,r:20,t:60,b:55}}));
  if(scroll)$('trackDetailInfo').scrollIntoView({behavior:'smooth',block:'center'});
 }
 $('contextRadius').onchange=()=>{if(selectedTrack)chooseTrack(selectedTrack,false)};
+$('planRadius').onchange=()=>{
+ if(!files.length||dirty)return;
+ const r=Number($('planRadius').value);
+ if(!(r>0&&r<=50)){alert('Radius koridor planned line harus lebih dari 0 dan maksimal 50 m.');$('planRadius').value=trackScreen?.planRadius||10;return}
+ excludedTracks.clear();selectedTrack=null;
+ trackScreen=Q.screenTracks(files,$('mainFamily').value,r);
+ renderTrackScreen();
+};
 function apply(){setDirty();groups=Q.group(files,$('mainFamily').value);dirty=false;renderCatalog();let p={Main:{x:[],y:[]},Cross:{x:[],y:[]},Review:{x:[],y:[]}};let total=files.reduce((s,f)=>s+f.n,0),stride=Math.max(1,Math.ceil(total/140000));for(let f of files){let q=p[roles(f)];for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){q.x.push(f.x[i]);q.y.push(f.y[i])}}
  plot('overview',[...Object.entries(p).map(([k,v])=>xyTrace(v.x,v.y,k,{Main:'#8193a2',Cross:'#23a4b4',Review:'#d99a43'}[k]))],layout('Lajur aktual (preview sampling)'));
- trackScreen=Q.screenTracks(files,$('mainFamily').value);renderTrackScreen();$('run').disabled=!groups.some(g=>g.role==='M')||!groups.some(g=>g.role==='C');$('exportClass').disabled=false;$('runStatus').textContent=`${groups.filter(g=>g.role==='M').length} main file · ${groups.filter(g=>g.role==='C').length} cross file · ${files.filter(f=>f.family==='Review').length} review file`;cards('inputStats',[['File EDT',count(files.length)],['Record XY',count(total)],['Median spasi sounding',fmt(sourceSpacing(),3)+' m'],['Kedua kanal valid',count(files.reduce((s,f)=>s+f.paired,0))]]);}
+ trackScreen=Q.screenTracks(files,$('mainFamily').value,Number($('planRadius').value)||10);renderTrackScreen();$('run').disabled=!groups.some(g=>g.role==='M')||!groups.some(g=>g.role==='C');$('exportClass').disabled=false;$('runStatus').textContent=`${groups.filter(g=>g.role==='M').length} main file · ${groups.filter(g=>g.role==='C').length} cross file · ${files.filter(f=>f.family==='Review').length} review file`;cards('inputStats',[['File EDT',count(files.length)],['Record XY',count(total)],['Median spasi sounding',fmt(sourceSpacing(),3)+' m'],['Kedua kanal valid',count(files.reduce((s,f)=>s+f.paired,0))]]);}
 $('apply').onclick=apply;
 $('load').onclick=async()=>{let input=[...$('folder').files,...$('files').files];if(!input.length){$('progress').textContent='Pilih data dahulu.';return}setDirty();files=[];groups=[];$('load').disabled=true;$('apply').disabled=true;let issues=[],seen=new Set(),n=0;
  const ingest=(name,txt)=>{if(seen.has(name)){issues.push(name+': duplicate path skipped');return}seen.add(name);try{files.push(Q.parse(txt,name))}catch(e){issues.push(name+': '+e.message)}};
@@ -221,7 +281,7 @@ function downloadText(name,content,mime='text/plain;charset=utf-8'){
  const blob=new Blob([content],{type:mime}),a=document.createElement('a');
  a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
-function candidateMetrics(){return trackScreen?trackScreen.items.filter(m=>m.status!=='Normal'):[]}
+function candidateMetrics(){return trackScreen?trackScreen.items.filter(m=>m.candidate):[]}
 function fileObjects(names){const set=new Set(names);return files.filter(f=>set.has(f.name))}
 function csvCell(v){
  if(v==null||typeof v==='number'&&!Number.isFinite(v))return '';
@@ -232,7 +292,7 @@ function exportSoundingCSV(fileList,name,extraStatus=''){
  const chunks=['\ufeff'+['File EDT','EDT physical row','Waktu','Easting (m)','Northing (m)','Depth 1 (m)','Depth 2 (m)','Peran','Status screening','Keputusan ekspor'].map(csvCell).join(',')+'\r\n'];
  let n=0;
  for(const f of fileList){
-  const m=trackScreen?.items.find(x=>x.file===f.name),status=m?.status||'Normal',role=roles(f);
+  const m=trackScreen?.items.find(x=>x.file===f.name),status=m?.status||'Tidak dapat dinilai',role=roles(f);
   for(let i=0;i<f.n;i++){
    if(!Number.isFinite(f.z1[i])&&!Number.isFinite(f.z2[i]))continue;
    chunks.push([f.name,f.row[i],Q.timeText(f.t[i]),f.x[i],f.y[i],f.z1[i],f.z2[i],role,status,extraStatus||'Belum diputuskan'].map(csvCell).join(',')+'\r\n');
@@ -297,11 +357,11 @@ function exportCandidateKML(){
  if(!candidates.length){alert('Tidak ada kandidat untuk diekspor.');return}
  const parts=['<?xml version="1.0" encoding="UTF-8"?>',
  '<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>SBES QC · Kandidat anomali</name>',
- '<description>Kandidat file EDT untuk pemeriksaan manual. Jalur berwarna kuning. File sumber tidak diubah.</description>',
+ '<description>File EDT yang tidak memiliki segmen bermakna mengikuti planned line dalam radius terpilih. Jalur kandidat berwarna kuning. File sumber tidak diubah.</description>',
  '<Style id="candidate"><LineStyle><color>ff00ffff</color><width>4</width></LineStyle><IconStyle><color>ff00ffff</color></IconStyle></Style>'];
  for(const f of candidates){
   const m=trackScreen.items.find(x=>x.file===f.name),segments=kmlSegments(f);
-  parts.push(`<Placemark><name>${xmlEsc(f.name)}</name><styleUrl>#candidate</styleUrl><description>${xmlEsc(m?.status||'Perlu ditinjau')} | ${xmlEsc(m?.reason||'')}</description><ExtendedData><Data name="role"><value>${xmlEsc(m?.role||roles(f))}</value></Data><Data name="status"><value>${xmlEsc(m?.status||'')}</value></Data><Data name="records"><value>${f.n}</value></Data></ExtendedData><MultiGeometry>`);
+  parts.push(`<Placemark><name>${xmlEsc(f.name)}</name><styleUrl>#candidate</styleUrl><description>${xmlEsc(m?.status||'Di luar planned line')} | ${xmlEsc(m?.reason||'')}</description><ExtendedData><Data name="role"><value>${xmlEsc(m?.role||roles(f))}</value></Data><Data name="status"><value>${xmlEsc(m?.status||'')}</value></Data><Data name="records"><value>${f.n}</value></Data></ExtendedData><MultiGeometry>`);
   for(const seg of segments){
    const coords=seg.map(p=>{const ll=utm49sToLonLat(p[0],p[1]);return `${ll[0].toFixed(8)},${ll[1].toFixed(8)},0`}).join(' ');
    parts.push(`<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`);
@@ -322,9 +382,13 @@ $('exportTrackFlags').onclick=()=>{
 };
 $('exportTrackAll').onclick=()=>{
  if(!trackScreen)return;
- const head=['File','Status','Role','DetectedFamily','AssignedFamily','Records','ValidSoundings','PathLength_m','LengthRatio','PointRatio','Straightness','DominantDirectionFraction','OffAxisFraction','P95CrossTrack_m','CrossTrackLimit_m','ContinuousSegments','LargestSegmentShare','DuplicateWith','OverlapWith','Reasons'];
- const rows=trackScreen.items.map(m=>[m.file,m.status,m.role,m.detectedFamily,m.family,m.n,m.validN,m.pathLength,m.lengthRatio,m.pointRatio,m.straightness,m.dominantFraction,m.offAxisFraction,m.p95CrossTrack,m.crossTrackLimit,m.segmentCount,m.largestSegmentShare,m.duplicateWith.join('; '),m.overlapWith.join('; '),m.reason]);
- csv('screening_anomali_file_EDT.csv',head,rows);
+ const head=['File','Status','Candidate','Role','DetectedFamily','AssignedFamily','Records','ValidSoundings',
+  'PlanSampleN','PlanMatchedN','PlanCoverage_pct','PlanRadius_m','PlanP50Distance_m','PlanP95Distance_m',
+  'PlanLongestInCorridorRun_m','PlanInCorridorLength_m','ActualPathLength_m','PlanMaxSearchDistance_m','Reasons'];
+ const rows=trackScreen.items.map(m=>[m.file,m.status,m.candidate,m.role,m.detectedFamily,m.family,m.n,m.validN,
+  m.planSampleN,m.planMatchedN,m.planCoverage*100,m.planRadius,m.planP50,m.planP95,
+  m.planLongestRun,m.planOnLength,m.pathLength,m.planMaxSearch,m.reason]);
+ csv('screening_planned_line_EDT.csv',head,rows);
 };
 $('exportCandidateKML').onclick=exportCandidateKML;
 $('exportCandidateCSV').onclick=()=>exportSoundingCSV(fileObjects(candidateMetrics().map(m=>m.file)),'soundings_kandidat_anomali.csv');

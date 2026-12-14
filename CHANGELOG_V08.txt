@@ -1,0 +1,38 @@
+SBES CROSSING QC V0.8 — PLANNED-LINE CORRIDOR SCREENING
+
+Perubahan utama:
+1. Screening anomali tidak lagi menggunakan straightness, arah dominan,
+   panjang relatif, atau kemiripan antar-EDT sebagai dasar utama penandaan.
+2. Planned line dibangun otomatis dari seluruh waypoint PTS pada header EDT.
+3. Radius koridor default 10 m, dapat diubah 1–50 m.
+4. Sounding aktual dianggap mengikuti planned line bila:
+   - jaraknya ke segmen planned line <= radius; dan
+   - arah lokal trackline cukup sejajar dengan segmen rencana (cosine absolut
+     >= 0.75), sehingga perpotongan tegak lurus tidak dihitung sebagai
+     mengikuti jalur.
+5. File dinyatakan masuk planned line bila coverage sampel >= 15% atau memiliki
+   segmen kontinu yang mengikuti koridor sepanjang minimal max(50 m, 4 x
+   radius). Penyimpangan lokal keluar koridor tidak otomatis menandai file.
+6. Hanya file "Di luar planned line" yang masuk daftar kandidat dan dapat
+   dicentang untuk dikecualikan saat ekspor. File sumber tidak dihapus.
+7. Peta seluruh proyek menampilkan planned line sebagai garis putus-putus;
+   detail kandidat menampilkan planned line dan trackline aktual sekitar.
+8. CSV screening berisi coverage, P50/P95 jarak ke rencana, dan panjang segmen
+   terpanjang yang berada dalam koridor.
+
+CARA UPDATE GITHUB PAGES:
+- Ekstrak ZIP.
+- Upload/replace seluruh isi ZIP ke root repository.
+- Pastikan index.html, app.js, core.js, plotly.min.js, dan jszip.min.js berada
+  langsung di root repository.
+- Commit/push, tunggu GitHub Pages selesai deploy.
+- Buka halaman lalu lakukan hard refresh (Ctrl+F5).
+
+BATASAN:
+- Planned line dibaca dari PTS metadata EDT. Jika PTS tidak tersedia pada
+  seluruh file, screening tidak dapat dilakukan.
+- Default 10 m adalah nilai awal praktis, bukan toleransi resmi IHO. Evaluasi
+  terhadap jarak antar-lajur dan karakteristik navigasi proyek.
+- Screening bersifat indikatif. File yang ditandai perlu diperiksa sebelum
+  dikeluarkan dari dataset.
+- KML menggunakan konversi WGS 84 / UTM zone 49S sesuai konfigurasi data Tegal.

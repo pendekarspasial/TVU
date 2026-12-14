@@ -1,4 +1,4 @@
-# SBES Crossing QC v0.6 — Actual Crossing, Radius-Based Statistics & Track Screening
+# SBES Crossing QC v0.7 — Actual Crossing, Radius-Based Statistics & Track Screening
 
 A static browser application for exploratory vertical consistency checks between
 single-beam main and cross survey lines. All processing runs locally in the
@@ -30,7 +30,7 @@ a synthetic demo dataset, and `test_core.cjs`.
   and their source file, physical EDT row, time, XY, D1, D2 and selected depth.
 - Export crossing-level statistics and the exact native soundings used.
 
-## v0.6 changes
+## v0.7 changes
 
 - Added an advisory **track/file anomaly screening** stage before crossing QC.
   It does not clean, rewrite, move, or delete any EDT file.
@@ -184,3 +184,37 @@ the five-sounding statistical example, and advisory file screening for
 near-duplicate, short, and mixed-orientation tracks.
 
 The included `demo/` files are synthetic. They are not survey observations.
+
+
+## V0.7 — inspeksi konteks jalur dan keputusan pengecualian
+
+V0.7 menambahkan workflow pemeriksaan kandidat anomali tanpa mengubah file EDT sumber.
+
+### Konteks jalur sekitar
+- Saat satu file kandidat dipilih, aplikasi otomatis mencari file EDT lain yang memiliki sounding aktual dalam jangkauan spasial yang ditentukan (default 50 m).
+- Peta detail menampilkan file kandidat dengan warna kuning, Main sekitar dengan abu-abu, Cross sekitar dengan toska, dan Review sekitar dengan oranye.
+- Jangkauan konteks dapat diubah pada bagian screening. Maksimum 40 jalur terdekat ditampilkan agar inspeksi tetap responsif.
+- File pasangan yang sebelumnya terdeteksi overlap/duplikat tetap dapat ditampilkan meskipun berada di luar jangkauan konteks.
+
+### Keputusan manual
+- Kolom centang pada tabel kandidat digunakan untuk mengonfirmasi file yang akan dikeluarkan dari dataset ekspor bersih.
+- Centang tidak menghapus file sumber dan tidak mengubah EDT.
+- Keputusan dapat dibatalkan dengan menghilangkan centang.
+
+### Ekspor
+- Daftar kandidat anomali (TXT).
+- Statistik seluruh hasil screening (CSV).
+- Sounding asli dari kandidat anomali (CSV).
+- Kandidat anomali sebagai KML berwarna kuning untuk overlay di Google Earth.
+- Daftar file yang dikonfirmasi untuk dikeluarkan (TXT).
+- Sounding dari file yang dikonfirmasi (CSV).
+- Dataset bersih (CSV) yang mengecualikan hanya file yang dicentang.
+- Dataset bersih (XYZ) dengan pilihan Depth 1 atau Depth 2.
+
+Semua ekspor sounding mempertahankan koordinat dan kedalaman observasi asli. Tidak ada interpolasi, pembuatan sounding, atau pengubahan file EDT sumber. CSV memuat nama file dan nomor baris fisik EDT untuk penelusuran kembali. XYZ memuat Easting, Northing, dan kanal kedalaman yang dipilih.
+
+### KML / Google Earth
+KML kandidat hanya berisi file yang terindikasi anomali, dengan style garis kuning. Koordinat UTM WGS 84 / UTM zone 49S ditransformasikan ke longitude/latitude WGS 84. KML ditujukan untuk visualisasi dan overlay, bukan pengganti data sounding atau file proyek HYPACK.
+
+### Batasan interpretasi
+Deteksi anomali tetap bersifat indikatif. Jalur manuver, tie line, pemeruman ulang, dan jalur valid yang pendek dapat terindikasi sebagai kandidat. Keputusan pengecualian tetap dilakukan oleh operator setelah memeriksa konteks jalur dan data sumber.

@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id), Q=SBES;
 const cfg={responsive:true,displaylogo:false,scrollZoom:true};
-let files=[],groups=[],results=[],selected=null,page=0,lastOpt=null,dirty=true,trackScreen=null,selectedTrack=null;
+let files=[],groups=[],results=[],selected=null,page=0,lastOpt=null,dirty=true,trackScreen=null,selectedTrack=null,excludedTracks=new Set();
 const colors={'Dalam batas':'#16834b','Di luar batas':'#c33439','Sampel tidak cukup':'#c48a2f'};
 const fmt=(v,n=3)=>Number.isFinite(v)?v.toFixed(n):'—';
 const count=v=>Number(v).toLocaleString('id-ID');
@@ -16,7 +16,7 @@ function xyTrace(x,y,name,color,mode='markers',extra={}){return {type:'scattergl
 function plot(id,traces,lay){return Plotly.react($(id),traces,lay,cfg)}
 function csv(name,head,rows){let cell=v=>{if(v==null||typeof v==='number'&&!Number.isFinite(v))return '';let s=String(v);if(typeof v==='string'&&/^[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};let blob=new Blob(['\ufeff',head.map(cell).join(',')+'\r\n',...rows.map(r=>r.map(cell).join(',')+'\r\n')],{type:'text/csv;charset=utf-8'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function roles(f){return f.family==='Review'?'Review':f.family===$('mainFamily').value?'Main':'Cross'}
-function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;trackScreen=null;selectedTrack=null;['exportCross','exportPts','exportClass'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail','screenMap','trackDetail'])Plotly.purge($(id));$('trackSummary').innerHTML='';$('trackTable').innerHTML='';$('trackDetailInfo').textContent='Terapkan klasifikasi untuk menjalankan screening.';$('exportTrackFlags').disabled=true;$('exportTrackAll').disabled=true;$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
+function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;trackScreen=null;selectedTrack=null;excludedTracks=new Set();['exportCross','exportPts','exportClass'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail','screenMap','trackDetail'])Plotly.purge($(id));$('trackSummary').innerHTML='';$('trackTable').innerHTML='';$('trackDetailInfo').textContent='Terapkan klasifikasi untuk menjalankan screening.';['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV','exportExcludedList','exportExcludedCSV','exportCleanCSV','exportCleanXYZ'].forEach(id=>{if($(id))$(id).disabled=true});$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
 $('mainFamily').onchange=()=>{if(files.length){setDirty();renderCatalog()}};
 function renderCatalog(){let planMap=new Map();for(let g of groups)for(let f of g.files)planMap.set(f.name,g.id);$('catalog').innerHTML=table(['File EDT','Lajur ID','PTS (metadata)','Plan (metadata)','Aktual','Klasifikasi','Peran','N','Valid D1','Valid D2','Spasi median (m)','Catatan'],files.map((f,i)=>`<tr><td title="${esc(f.name)}">${esc(f.name)}</td><td>${esc(dirty?'—':planMap.get(f.name)||'—')}</td><td>${f.p.length}</td><td>${f.pf}</td><td>${f.af}</td><td><select data-i="${i}" aria-label="Klasifikasi file">${['NS','EW','Review'].map(s=>`<option ${f.family===s?'selected':''}>${s}</option>`).join('')}</select></td><td>${roles(f)}</td><td>${count(f.n)}</td><td>${count(f.valid1)}</td><td>${count(f.valid2)}</td><td>${fmt(f.spacing)}</td><td>${esc(f.note)}</td></tr>`));$('catalog').querySelectorAll('select').forEach(e=>e.onchange=()=>{files[+e.dataset.i].family=e.value;setDirty();renderCatalog()})}
 function sourceSpacing(){let s=files.map(f=>f.spacing).filter(Number.isFinite);return Q.quant(s,.5)}
@@ -26,23 +26,105 @@ function screenFilePoints(f,max=250){
  for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){x.push(f.x[i]);y.push(f.y[i]);row.push(f.row[i])}
  return {x,y,row};
 }
+
+function screenFilePoints(f,max=250){
+ let x=[],y=[],row=[],stride=Math.max(1,Math.ceil(f.n/max));
+ for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){x.push(f.x[i]);y.push(f.y[i]);row.push(f.row[i])}
+ return {x,y,row};
+}
+function sampledTrackXY(f,max=1000){
+ const ids=[];
+ for(let i=0;i<f.n;i++)if(Number.isFinite(f.x[i])&&Number.isFinite(f.y[i])&&(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])))ids.push(i);
+ if(!ids.length)return [];
+ const stride=Math.max(1,Math.ceil(ids.length/max)),out=[];
+ for(let j=0;j<ids.length;j+=stride){let i=ids[j];out.push([f.x[i],f.y[i]])}
+ const last=ids[ids.length-1],p=out[out.length-1];
+ if(!p||p[0]!==f.x[last]||p[1]!==f.y[last])out.push([f.x[last],f.y[last]]);
+ return out;
+}
+function sampledTrackLine(f,max=1800){
+ const ids=[];
+ for(let i=0;i<f.n;i++)if(Number.isFinite(f.x[i])&&Number.isFinite(f.y[i])&&(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])))ids.push(i);
+ if(!ids.length)return {x:[],y:[],row:[]};
+ const stride=Math.max(1,Math.ceil(ids.length/max)),take=[];
+ for(let j=0;j<ids.length;j+=stride)take.push(ids[j]);
+ const last=ids[ids.length-1];if(take[take.length-1]!==last)take.push(last);
+ const baseGap=Math.max(4*(f.spacing||.5),3*(f.spacingP95||f.spacing||.5),.5);
+ const x=[],y=[],row=[];let prev=-1;
+ for(const i of take){
+  if(prev>=0){
+   const d=Math.hypot(f.x[i]-f.x[prev],f.y[i]-f.y[prev]);
+   if(i-prev>stride*2.5||d>baseGap*Math.max(1,i-prev)*1.8){x.push(null);y.push(null);row.push(null)}
+  }
+  x.push(f.x[i]);y.push(f.y[i]);row.push(f.row[i]);prev=i;
+ }
+ return {x,y,row};
+}
+function bboxGap(a,b){
+ const dx=Math.max(0,a.minX-b.maxX,b.minX-a.maxX);
+ const dy=Math.max(0,a.minY-b.maxY,b.minY-a.maxY);
+ return Math.hypot(dx,dy);
+}
+function nearestSampleDistance(a,b,cell){
+ if(!a.length||!b.length)return Infinity;
+ const grid=new Map(),c=Math.max(1,cell);
+ for(const p of a){const k=Math.floor(p[0]/c)+','+Math.floor(p[1]/c);let q=grid.get(k);if(!q)grid.set(k,q=[]);q.push(p)}
+ let best=Infinity;
+ for(const p of b){
+  const gx=Math.floor(p[0]/c),gy=Math.floor(p[1]/c);
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+   const q=grid.get((gx+dx)+','+(gy+dy));if(!q)continue;
+   for(const v of q){const d=Math.hypot(p[0]-v[0],p[1]-v[1]);if(d<best)best=d;if(best<.05)return best}
+  }
+ }
+ return best;
+}
+function nearbyTracks(f,range){
+ const selectedMetric=trackScreen?.items.find(m=>m.file===f.name);
+ const base=sampledTrackXY(f,1200),out=[];
+ if(!base.length)return out;
+ const partnerNames=new Set([...(selectedMetric?.duplicateWith||[]),...(selectedMetric?.overlapWith||[])]);
+ for(const other of files){
+  if(other.name===f.name)continue;
+  const m=trackScreen?.items.find(x=>x.file===other.name);
+  const partner=partnerNames.has(other.name);
+  if(m&&selectedMetric&&bboxGap(selectedMetric,m)>range&&!partner)continue;
+  const pts=sampledTrackXY(other,600);if(!pts.length)continue;
+  const d=nearestSampleDistance(base,pts,range);
+  if(d<=range||partner)out.push({file:other,distance:d,role:roles(other),partner});
+ }
+ out.sort((a,b)=>a.distance-b.distance);
+ return out.slice(0,40);
+}
+function trackTrace(f,color,label,width=1.4,showlegend=false){
+ const p=sampledTrackLine(f,1800);
+ return {type:'scattergl',mode:'lines+markers',name:label,x:p.x,y:p.y,customdata:p.row,
+  line:{color,width},marker:{size:2.5,color,opacity:.8},
+  opacity:.95,showlegend,hovertemplate:esc(f.name)+'<br>Row EDT %{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
+}
+function updateTrackControls(){
+ const flagged=trackScreen?.items.filter(m=>m.status!=='Normal')||[];
+ const marked=excludedTracks.size;
+ if(trackScreen)cards('trackSummary',[
+  ['File EDT',count(trackScreen.items.length)],
+  ['Normal',count(trackScreen.items.length-flagged.length)],
+  ['Perlu ditinjau',count(flagged.filter(m=>m.status==='Perlu ditinjau').length)],
+  ['Potensi duplikat',count(flagged.filter(m=>m.status==='Potensi duplikat').length)],
+  ['Dikonfirmasi dikeluarkan',count(marked)]
+ ]);
+ const hasFlagged=flagged.length>0,hasFiles=files.length>0,hasMarked=marked>0;
+ for(const id of ['exportTrackFlags','exportTrackAll','exportCandidateKML','exportCandidateCSV'])$(id).disabled=!hasFlagged;
+ $('exportExcludedList').disabled=!hasMarked;$('exportExcludedCSV').disabled=!hasMarked;
+ $('exportCleanCSV').disabled=!hasFiles;$('exportCleanXYZ').disabled=!hasFiles;
+}
 function renderTrackScreen(){
  if(!trackScreen)return;
  const items=trackScreen.items,flagged=items.filter(m=>m.status!=='Normal');
- const duplicate=items.filter(m=>m.status==='Potensi duplikat').length;
- const review=items.filter(m=>m.status==='Perlu ditinjau').length;
- cards('trackSummary',[
-  ['File EDT',count(items.length)],
-  ['Normal',count(items.length-flagged.length)],
-  ['Perlu ditinjau',count(review)],
-  ['Potensi duplikat',count(duplicate)],
-  ['Toleransi cek duplikat',fmt(trackScreen.duplicateTolerance,2)+' m']
- ]);
  const groups=[
-  {key:'main',name:'Main · normal',color:'#8799a7',test:m=>m.status==='Normal'&&m.role==='Main'},
-  {key:'cross',name:'Cross · normal',color:'#28a6b7',test:m=>m.status==='Normal'&&m.role==='Cross'},
-  {key:'review',name:'Perlu ditinjau',color:'#d28b25',test:m=>m.status==='Perlu ditinjau'},
-  {key:'duplicate',name:'Potensi duplikat',color:'#c83b42',test:m=>m.status==='Potensi duplikat'}
+  {name:'Main · normal',color:'#8799a7',test:m=>m.status==='Normal'&&m.role==='Main'},
+  {name:'Cross · normal',color:'#28a6b7',test:m=>m.status==='Normal'&&m.role==='Cross'},
+  {name:'Perlu ditinjau',color:'#d28b25',test:m=>m.status==='Perlu ditinjau'},
+  {name:'Potensi duplikat',color:'#c83b42',test:m=>m.status==='Potensi duplikat'}
  ];
  const byName=new Map(items.map(m=>[m.file,m]));
  const traces=groups.map(g=>{
@@ -50,13 +132,21 @@ function renderTrackScreen(){
   for(const f of files){const m=byName.get(f.name);if(!m||!g.test(m))continue;const p=screenFilePoints(f,220);for(let i=0;i<p.x.length;i++){x.push(p.x[i]);y.push(p.y[i]);custom.push(f.name)}}
   return {type:'scattergl',mode:'markers',name:g.name,x,y,customdata:custom,marker:{size:3,color:g.color,opacity:.8},hovertemplate:'%{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
  });
- plot('screenMap',traces,layout('Pemeriksaan anomali trackline aktual (preview sounding asli)',{margin:{l:85,r:20,t:65,b:55}}))
+ plot('screenMap',traces,layout('Pemeriksaan anomali trackline aktual · pilih kandidat untuk melihat konteks sekitar',{margin:{l:85,r:20,t:65,b:55}}))
  .then(()=>{$('screenMap').removeAllListeners('plotly_click');$('screenMap').on('plotly_click',e=>{let name=e.points?.[0]?.customdata;if(name)chooseTrack(name,true)})});
  const rows=flagged.sort((a,b)=>(a.status==='Potensi duplikat'?-1:1)-(b.status==='Potensi duplikat'?-1:1)||a.pathLength-b.pathLength)
- .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td>${esc(m.file)}</td><td style="color:${m.status==='Potensi duplikat'?'#bd3030':'#a36b16'}"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${esc(m.detectedFamily||'Review')}</td><td>${count(m.validN)}</td><td>${fmt(m.pathLength,1)}</td><td>${fmt(m.straightness,3)}</td><td>${fmt(m.dominantFraction*100,1)}%</td><td>${fmt(m.p95CrossTrack,2)}</td><td>${m.segmentCount}</td><td>${esc([...m.duplicateWith,...m.overlapWith].join(' | ')||'—')}</td><td>${esc(m.reason)}</td></tr>`);
- $('trackTable').innerHTML=flagged.length?table(['File EDT / path','Status','Peran','Orientasi otomatis','N valid','Panjang lintasan (m)','Straightness','Konsistensi arah','P95 deviasi sumbu (m)','Segmen kontinu','File berimpit / terkait','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi anomali berdasarkan pemeriksaan otomatis. Ini bukan jaminan seluruh lintasan valid; tetap periksa peta dan katalog.</div>';
- $('trackTable').querySelectorAll('[data-file]').forEach(e=>e.onclick=()=>chooseTrack(e.dataset.file,true));
- $('exportTrackFlags').disabled=!flagged.length;$('exportTrackAll').disabled=!items.length;
+ .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td><input type="checkbox" data-exclude="${esc(m.file)}" aria-label="Konfirmasi keluarkan ${esc(m.file)}" ${excludedTracks.has(m.file)?'checked':''}></td><td>${esc(m.file)}</td><td style="color:${m.status==='Potensi duplikat'?'#bd3030':'#a36b16'}"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${esc(m.detectedFamily||'Review')}</td><td>${count(m.validN)}</td><td>${fmt(m.pathLength,1)}</td><td>${fmt(m.straightness,3)}</td><td>${fmt(m.dominantFraction*100,1)}%</td><td>${fmt(m.p95CrossTrack,2)}</td><td>${m.segmentCount}</td><td>${esc([...m.duplicateWith,...m.overlapWith].join(' | ')||'—')}</td><td>${esc(m.reason)}</td></tr>`);
+ $('trackTable').innerHTML=flagged.length?table(['Keluarkan?','File EDT / path','Status','Peran','Orientasi otomatis','N valid','Panjang (m)','Straightness','Konsistensi arah','P95 deviasi sumbu (m)','Segmen','File berimpit / terkait','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi anomali berdasarkan pemeriksaan otomatis. Ini bukan jaminan seluruh lintasan valid; tetap periksa peta dan katalog.</div>';
+ $('trackTable').querySelectorAll('tr[data-file]').forEach(e=>e.addEventListener('click',()=>chooseTrack(e.dataset.file,true)));
+ $('trackTable').querySelectorAll('input[data-exclude]').forEach(e=>{
+  e.addEventListener('click',ev=>ev.stopPropagation());
+  e.addEventListener('change',ev=>{
+   ev.stopPropagation();if(e.checked)excludedTracks.add(e.dataset.exclude);else excludedTracks.delete(e.dataset.exclude);
+   updateTrackControls();
+   if(selectedTrack===e.dataset.exclude)chooseTrack(selectedTrack,false);
+  });
+ });
+ updateTrackControls();
  if(!selectedTrack||!items.some(m=>m.file===selectedTrack))selectedTrack=flagged[0]?.file||items[0]?.file||null;
  if(selectedTrack)chooseTrack(selectedTrack,false);
  else{$('trackDetailInfo').textContent='Pilih data EDT untuk memulai screening.';Plotly.purge($('trackDetail'))}
@@ -65,21 +155,25 @@ function chooseTrack(name,scroll){
  selectedTrack=name;
  const f=files.find(x=>x.name===name),m=trackScreen?.items.find(x=>x.file===name);
  if(!f||!m)return;
- const partners=[...m.duplicateWith,...m.overlapWith];
- const traces=[];
- const makeTrace=(file,color,label)=>{
-  const p=screenFilePoints(file,500);
-  traces.push({type:'scattergl',mode:'markers',name:label,x:p.x,y:p.y,customdata:p.row,
-   marker:{size:file.name===name?5:4,color,opacity:.8},
-   hovertemplate:file.name+'<br>Row EDT %{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'});
- };
- makeTrace(f,m.status==='Potensi duplikat'?'#c83b42':'#1769a4','File dipilih');
- for(const partnerName of partners){const pf=files.find(x=>x.name===partnerName);if(pf)makeTrace(pf,'#e09a27','File overlap: '+partnerName)}
- const reasons=m.reason||'Tidak ada indikator anomali yang melewati ambang screening.';
- $('trackDetailInfo').innerHTML=`<b>${esc(m.file)}</b> · <span style="font-weight:700;color:${m.status==='Potensi duplikat'?'#bd3030':m.status==='Normal'?'#16834b':'#a36b16'}">${esc(m.status)}</span><br>Peran: ${esc(m.role)} · Orientasi otomatis: ${esc(m.detectedFamily||'Review')} · Jumlah record: ${count(m.n)} · Sounding valid: ${count(m.validN)}<br>Panjang lintasan: ${fmt(m.pathLength,2)} m · Straightness: ${fmt(m.straightness,3)} · Konsistensi arah: ${fmt(m.dominantFraction*100,1)}% · P95 deviasi sumbu: ${fmt(m.p95CrossTrack,2)} m · Segmen kontinu: ${m.segmentCount}<br><b>Alasan:</b> ${esc(reasons)}${partners.length?'<br><b>File yang berpotensi berimpit:</b> '+partners.map(esc).join(' | '):''}<br><span class="hint">Screening ini hanya memberi indikasi. File tidak diubah atau dihapus.</span>`;
- plot('trackDetail',traces,layout('Detail lintasan · '+m.file,{margin:{l:85,r:20,t:60,b:55}}));
+ const rawRange=Number($('contextRadius')?.value)||50,range=Math.max(5,Math.min(1000,rawRange));
+ const neighbors=nearbyTracks(f,range);
+ const traces=[],shownRoles=new Set();
+ for(const n of neighbors){
+  const color=n.role==='Main'?'#7f909d':n.role==='Cross'?'#32a9bd':'#d28b25';
+  const label=n.role==='Main'?'Main sekitar':n.role==='Cross'?'Cross sekitar':'Review sekitar';
+  const nf=n.file;
+  traces.push(trackTrace(nf,color,label,1.2,!shownRoles.has(n.role)));shownRoles.add(n.role);
+ }
+ const selectedColor='#f0bd18';
+ traces.push(trackTrace(f,selectedColor,'File kandidat · '+f.name,3,true));
+ const partners=neighbors.filter(n=>n.partner).map(n=>n.file.name);
+ const neighborList=neighbors.slice(0,18).map(n=>`${esc(n.file.name)} (${Number.isFinite(n.distance)?fmt(n.distance,1)+' m':'duplikat/overlap'})`).join('<br>');
+ const marked=excludedTracks.has(name);
+ $('trackDetailInfo').innerHTML=`<b>${esc(m.file)}</b> · <span style="font-weight:700;color:${m.status==='Potensi duplikat'?'#bd3030':m.status==='Normal'?'#16834b':'#a36b16'}">${esc(m.status)}</span><br>Peran: ${esc(m.role)} · Orientasi otomatis: ${esc(m.detectedFamily||'Review')} · Record: ${count(m.n)} · Sounding valid: ${count(m.validN)}<br>Panjang lintasan: ${fmt(m.pathLength,2)} m · Straightness: ${fmt(m.straightness,3)} · Konsistensi arah: ${fmt(m.dominantFraction*100,1)}% · P95 deviasi sumbu: ${fmt(m.p95CrossTrack,2)} m · Segmen: ${m.segmentCount}<br><b>Jalur sekitar:</b> ${neighbors.length} file ditampilkan (maks. 40 jalur terdekat) dalam jangkauan ${fmt(range,1)} m. File kandidat ditampilkan kuning; Main sekitar abu-abu; Cross sekitar toska; Review sekitar oranye.${partners.length?'<br><b>Pasangan overlap/duplikat:</b> '+partners.map(esc).join(' | '):''}<br><b>File di sekitar:</b><br>${neighborList||'Tidak ditemukan jalur lain dalam jangkauan ini.'}<br><b>Keputusan:</b> ${marked?'Dikonfirmasi untuk dikeluarkan dari ekspor dataset bersih.':'Belum dikonfirmasi; file tetap dipertahankan.'}<br><span class="hint">Sounding dan koordinat asli tidak diubah. Centang pada tabel untuk mengonfirmasi pengecualian.</span>`;
+ plot('trackDetail',traces,layout('Konteks spasial · kandidat kuning dan jalur sekitar',{margin:{l:85,r:20,t:60,b:55}}));
  if(scroll)$('trackDetailInfo').scrollIntoView({behavior:'smooth',block:'center'});
 }
+$('contextRadius').onchange=()=>{if(selectedTrack)chooseTrack(selectedTrack,false)};
 function apply(){setDirty();groups=Q.group(files,$('mainFamily').value);dirty=false;renderCatalog();let p={Main:{x:[],y:[]},Cross:{x:[],y:[]},Review:{x:[],y:[]}};let total=files.reduce((s,f)=>s+f.n,0),stride=Math.max(1,Math.ceil(total/140000));for(let f of files){let q=p[roles(f)];for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){q.x.push(f.x[i]);q.y.push(f.y[i])}}
  plot('overview',[...Object.entries(p).map(([k,v])=>xyTrace(v.x,v.y,k,{Main:'#8193a2',Cross:'#23a4b4',Review:'#d99a43'}[k]))],layout('Lajur aktual (preview sampling)'));
  trackScreen=Q.screenTracks(files,$('mainFamily').value);renderTrackScreen();$('run').disabled=!groups.some(g=>g.role==='M')||!groups.some(g=>g.role==='C');$('exportClass').disabled=false;$('runStatus').textContent=`${groups.filter(g=>g.role==='M').length} main file · ${groups.filter(g=>g.role==='C').length} cross file · ${files.filter(f=>f.family==='Review').length} review file`;cards('inputStats',[['File EDT',count(files.length)],['Record XY',count(total)],['Median spasi sounding',fmt(sourceSpacing(),3)+' m'],['Kedua kanal valid',count(files.reduce((s,f)=>s+f.paired,0))]]);}
@@ -122,16 +216,107 @@ function detail(){let h=selected;if(!h||!lastOpt)return;let vr=Math.max(lastOpt.
  $('pointTable').innerHTML=table(['Sisi','File sumber','Row fisik EDT','Waktu','Easting','Northing','Depth 1','Depth 2','Z dipakai','Sumber kanal','Jarak pusat (m)','D2 − D1 (m)','Z − mean (m)','(Z − mean)² (m²)'],h.pts.map(p=>tr([p.side,p.file,p.row,Q.timeText(p.time),fmt(p.x,2),fmt(p.y,2),fmt(p.z1),fmt(p.z2),fmt(p.z),p.source,fmt(p.d),fmt(p.z2-p.z1),fmt(p.z-h.meanDepth,6),fmt((p.z-h.meanDepth)**2,8)])));
 }
 
-function downloadText(name,content){
- const blob=new Blob([content],{type:'text/plain;charset=utf-8'}),a=document.createElement('a');
+
+function downloadText(name,content,mime='text/plain;charset=utf-8'){
+ const blob=new Blob([content],{type:mime}),a=document.createElement('a');
  a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+function candidateMetrics(){return trackScreen?trackScreen.items.filter(m=>m.status!=='Normal'):[]}
+function fileObjects(names){const set=new Set(names);return files.filter(f=>set.has(f.name))}
+function csvCell(v){
+ if(v==null||typeof v==='number'&&!Number.isFinite(v))return '';
+ let s=String(v);if(typeof v==='string'&&/^[=+@-]/.test(s))s="'"+s;
+ return '"'+s.replace(/"/g,'""')+'"';
+}
+function exportSoundingCSV(fileList,name,extraStatus=''){
+ const chunks=['\ufeff'+['File EDT','EDT physical row','Waktu','Easting (m)','Northing (m)','Depth 1 (m)','Depth 2 (m)','Peran','Status screening','Keputusan ekspor'].map(csvCell).join(',')+'\r\n'];
+ let n=0;
+ for(const f of fileList){
+  const m=trackScreen?.items.find(x=>x.file===f.name),status=m?.status||'Normal',role=roles(f);
+  for(let i=0;i<f.n;i++){
+   if(!Number.isFinite(f.z1[i])&&!Number.isFinite(f.z2[i]))continue;
+   chunks.push([f.name,f.row[i],Q.timeText(f.t[i]),f.x[i],f.y[i],f.z1[i],f.z2[i],role,status,extraStatus||'Belum diputuskan'].map(csvCell).join(',')+'\r\n');
+   n++;
+  }
+ }
+ if(!n){alert('Tidak ada sounding valid pada kelompok file yang dipilih.');return}
+ downloadText(name,chunks,'text/csv;charset=utf-8');
+}
+function exportSoundingXYZ(fileList,name,channel){
+ const chunks=[],idx=channel===2?2:1;let n=0;
+ for(const f of fileList)for(let i=0;i<f.n;i++){
+  const z=idx===1?f.z1[i]:f.z2[i];
+  if(!Number.isFinite(z))continue;
+  chunks.push(`${f.x[i].toFixed(3)} ${f.y[i].toFixed(3)} ${z.toFixed(3)}\n`);n++;
+ }
+ if(!n){alert('Tidak ada sounding valid pada kanal yang dipilih.');return}
+ downloadText(name,chunks,'text/plain;charset=utf-8');
+}
+function xmlEsc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))}
+function utm49sToLonLat(E,N){
+ const a=6378137, f=1/298.257223563, k0=.9996, e2=f*(2-f), ep2=e2/(1-e2);
+ const x=E-500000,y=N-10000000;
+ const M=y/k0,mu=M/(a*(1-e2/4-3*e2*e2/64-5*e2*e2*e2/256));
+ const e1=(1-Math.sqrt(1-e2))/(1+Math.sqrt(1-e2));
+ const phi1=mu+(3*e1/2-27*Math.pow(e1,3)/32)*Math.sin(2*mu)
+  +(21*e1*e1/16-55*Math.pow(e1,4)/32)*Math.sin(4*mu)
+  +(151*Math.pow(e1,3)/96)*Math.sin(6*mu)+(1097*Math.pow(e1,4)/512)*Math.sin(8*mu);
+ const s=Math.sin(phi1),c=Math.cos(phi1),t=Math.tan(phi1);
+ const N1=a/Math.sqrt(1-e2*s*s),T1=t*t,C1=ep2*c*c,R1=a*(1-e2)/Math.pow(1-e2*s*s,1.5);
+ const D=x/(N1*k0);
+ const lat=phi1-(N1*t/R1)*(D*D/2-(5+3*T1+10*C1-4*C1*C1-9*ep2)*Math.pow(D,4)/24
+  +(61+90*T1+298*C1+45*T1*T1-252*ep2-3*C1*C1)*Math.pow(D,6)/720);
+ const lon=(111*Math.PI/180)+(D-(1+2*T1+C1)*Math.pow(D,3)/6
+  +(5-2*C1+28*T1-3*C1*C1+8*ep2+24*T1*T1)*Math.pow(D,5)/120)/c;
+ return [lon*180/Math.PI,lat*180/Math.PI];
+}
+function kmlSegments(f,maxPoints=3000){
+ const segments=[];let current=[],prev=-1;
+ const maxGap=Math.max(4*(f.spacing||.5),3*(f.spacingP95||f.spacing||.5),.5);
+ const flush=()=>{if(current.length)segments.push(current);current=[];prev=-1};
+ for(let i=0;i<f.n;i++){
+  const valid=Number.isFinite(f.x[i])&&Number.isFinite(f.y[i])&&(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i]));
+  if(!valid){flush();continue}
+  if(prev>=0){
+   const d=Math.hypot(f.x[i]-f.x[prev],f.y[i]-f.y[prev]);
+   if(f.row[i]!==f.row[prev]+1||d>maxGap){flush()}
+  }
+  current.push([f.x[i],f.y[i]]);prev=i;
+ }
+ flush();
+ return segments.map(seg=>{
+  if(seg.length<=maxPoints)return seg;
+  const step=Math.ceil((seg.length-1)/(maxPoints-1)),out=[];
+  for(let i=0;i<seg.length;i+=step)out.push(seg[i]);
+  if(out[out.length-1]!==seg[seg.length-1])out.push(seg[seg.length-1]);
+  return out;
+ }).filter(seg=>seg.length>=2);
+}
+function exportCandidateKML(){
+ const ms=candidateMetrics(),candidates=fileObjects(ms.map(m=>m.file));
+ if(!candidates.length){alert('Tidak ada kandidat untuk diekspor.');return}
+ const parts=['<?xml version="1.0" encoding="UTF-8"?>',
+ '<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>SBES QC · Kandidat anomali</name>',
+ '<description>Kandidat file EDT untuk pemeriksaan manual. Jalur berwarna kuning. File sumber tidak diubah.</description>',
+ '<Style id="candidate"><LineStyle><color>ff00ffff</color><width>4</width></LineStyle><IconStyle><color>ff00ffff</color></IconStyle></Style>'];
+ for(const f of candidates){
+  const m=trackScreen.items.find(x=>x.file===f.name),segments=kmlSegments(f);
+  parts.push(`<Placemark><name>${xmlEsc(f.name)}</name><styleUrl>#candidate</styleUrl><description>${xmlEsc(m?.status||'Perlu ditinjau')} | ${xmlEsc(m?.reason||'')}</description><ExtendedData><Data name="role"><value>${xmlEsc(m?.role||roles(f))}</value></Data><Data name="status"><value>${xmlEsc(m?.status||'')}</value></Data><Data name="records"><value>${f.n}</value></Data></ExtendedData><MultiGeometry>`);
+  for(const seg of segments){
+   const coords=seg.map(p=>{const ll=utm49sToLonLat(p[0],p[1]);return `${ll[0].toFixed(8)},${ll[1].toFixed(8)},0`}).join(' ');
+   parts.push(`<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`);
+  }
+  parts.push('</MultiGeometry></Placemark>');
+ }
+ parts.push('</Document></kml>');
+ downloadText('SBES_kandidat_anomali_kuning.kml',parts,'application/vnd.google-earth.kml+xml');
 }
 $('exportTrackFlags').onclick=()=>{
  if(!trackScreen)return;
- const flagged=trackScreen.items.filter(m=>m.status!=='Normal');
+ const flagged=candidateMetrics();
  const lines=['# SBES Crossing QC — kandidat file untuk pemeriksaan manual',
  '# Tidak ada file yang dihapus atau dimodifikasi oleh aplikasi.',
- '# Periksa setiap file sebelum menghapusnya dari folder kerja.',
+ '# Centang pada tabel hanya mencatat keputusan pengecualian untuk ekspor dataset bersih.',
  ...flagged.map(m=>`${m.file}  |  ${m.status}  |  ${m.reason}${m.duplicateWith.length||m.overlapWith.length?'  |  terkait: '+[...m.duplicateWith,...m.overlapWith].join('; '):''}`)];
  downloadText('kandidat_file_EDT_perlu_review.txt',lines.join('\r\n'));
 };
@@ -140,6 +325,25 @@ $('exportTrackAll').onclick=()=>{
  const head=['File','Status','Role','DetectedFamily','AssignedFamily','Records','ValidSoundings','PathLength_m','LengthRatio','PointRatio','Straightness','DominantDirectionFraction','OffAxisFraction','P95CrossTrack_m','CrossTrackLimit_m','ContinuousSegments','LargestSegmentShare','DuplicateWith','OverlapWith','Reasons'];
  const rows=trackScreen.items.map(m=>[m.file,m.status,m.role,m.detectedFamily,m.family,m.n,m.validN,m.pathLength,m.lengthRatio,m.pointRatio,m.straightness,m.dominantFraction,m.offAxisFraction,m.p95CrossTrack,m.crossTrackLimit,m.segmentCount,m.largestSegmentShare,m.duplicateWith.join('; '),m.overlapWith.join('; '),m.reason]);
  csv('screening_anomali_file_EDT.csv',head,rows);
+};
+$('exportCandidateKML').onclick=exportCandidateKML;
+$('exportCandidateCSV').onclick=()=>exportSoundingCSV(fileObjects(candidateMetrics().map(m=>m.file)),'soundings_kandidat_anomali.csv');
+$('exportExcludedList').onclick=()=>{
+ const names=[...excludedTracks];
+ if(!names.length)return;
+ downloadText('file_dikonfirmasi_dikeluarkan.txt',['# File yang dikonfirmasi untuk dikeluarkan dari dataset ekspor bersih','# File EDT asli tidak dihapus otomatis.',...names].join('\r\n'));
+};
+$('exportExcludedCSV').onclick=()=>exportSoundingCSV(fileObjects([...excludedTracks]),'soundings_file_dikonfirmasi_dikeluarkan.csv','Dikonfirmasi dikeluarkan');
+$('exportCleanCSV').onclick=()=>{
+ const keep=files.filter(f=>!excludedTracks.has(f.name));
+ if(!keep.length){alert('Semua file ditandai untuk dikeluarkan. Tidak ada dataset bersih yang dapat diekspor.');return}
+ exportSoundingCSV(keep,'SBES_dataset_bersih.csv','Dipertahankan');
+};
+$('exportCleanXYZ').onclick=()=>{
+ const keep=files.filter(f=>!excludedTracks.has(f.name));
+ if(!keep.length){alert('Semua file ditandai untuk dikeluarkan. Tidak ada dataset bersih yang dapat diekspor.');return}
+ const ch=+$('xyzChannel').value||1;
+ exportSoundingXYZ(keep,`SBES_dataset_bersih_Depth${ch}.xyz`,ch);
 };
 $('exportCross').onclick=()=>csv('crossing_results.csv',['CrossingID','MainLineID','CrossLineID','MainFile','CrossFile','E','N','Radius_m','MedianSoundingSpacing_m','MaxSoundingsPerSide','MainEdgeRowStart','MainEdgeRowEnd','CrossEdgeRowStart','CrossEdgeRowEnd','Metric','Channel','Order','N','NMain','NCross','NMminus','NMplus','NCminus','NCplus','MeanPooled','SumSquaredDeviations','SampleSD','SE','CI95HalfWidth','CI95Lower','CI95Upper','Local1.96SD','MeanMain','MeanCross','DeltaCrossMinusMain','AbsDelta','SelectedMetricValue','IHO_Limit','Status'],results.map(r=>[r.id,r.m.id,r.c.id,r.mainFile,r.crossFile,r.x,r.y,lastOpt.radius,sourceSpacing(),lastOpt.perSide,r.m.f.row[r.mEdge],r.m.f.row[r.mEdge+1],r.c.f.row[r.cEdge],r.c.f.row[r.cEdge+1],lastOpt.metric,lastOpt.channel,lastOpt.order,r.pts.length,r.nMain,r.nCross,r.nMminus,r.nMplus,r.nCminus,r.nCplus,r.meanDepth,r.sumsq,r.sdLocal,r.se,r.ci95,r.meanDepth-r.ci95,r.meanDepth+r.ci95,r.u95,r.zm,r.zc,r.delta,Math.abs(r.delta),r.value,r.limit,r.status]));
 $('exportPts').onclick=()=>csv('crossing_native_soundings.csv',['CrossingID','Side','SourceFile','EDT_PhysicalRow','Time','E','N','NativeD1','NativeD2','Z_used','SourceChannel','DistanceToCenter','AlongSigned','D2_minus_D1','DeviationFromPooledMean','SquaredDeviation'],results.flatMap(r=>r.pts.map(p=>[r.id,p.side,p.file,p.row,Q.timeText(p.time),p.x,p.y,p.z1,p.z2,p.z,p.source,p.d,p.s,p.z2-p.z1,p.z-r.meanDepth,(p.z-r.meanDepth)**2])));

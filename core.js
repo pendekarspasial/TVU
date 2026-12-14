@@ -154,5 +154,161 @@ function evaluate(hits,opt){
  });
 }
 function timeText(t){if(t===4294967295)return '';return new Date(t).toISOString().slice(11,23)}
-g.SBES={orders,parse,group,crossings,evaluate,stats,pooled,quant,timeText};
+
+
+function trackMetrics(f){
+ const n=f.n, validDepth=i=>Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i]);
+ const spacing=Number.isFinite(f.spacing)&&f.spacing>0?f.spacing:.5;
+ const spacing95=Number.isFinite(f.spacingP95)&&f.spacingP95>0?f.spacingP95:spacing;
+ const dt=Number.isFinite(f.timeSpacing)&&f.timeSpacing>0?f.timeSpacing:.25;
+ const dt95=Number.isFinite(f.timeSpacingP95)&&f.timeSpacingP95>0?f.timeSpacingP95:dt;
+ const maxGap=Math.max(4*spacing,3*spacing95,.5),maxTime=Math.max(4*dt,3*dt95,1);
+ const edges=new Uint8Array(Math.max(0,n-1)),edgeLen=new Float64Array(Math.max(0,n-1));
+ let total=0,ns=0,ew=0,other=0,segments=[],cur=null;
+ for(let i=0;i<n-1;i++){
+  if(!Number.isFinite(f.x[i])||!Number.isFinite(f.y[i])||!Number.isFinite(f.x[i+1])||!Number.isFinite(f.y[i+1])||f.row[i+1]!==f.row[i]+1){cur=null;continue}
+  const dx=f.x[i+1]-f.x[i],dy=f.y[i+1]-f.y[i],d=Math.hypot(dx,dy);
+  if(!(d>.01&&d<=maxGap)){cur=null;continue}
+  const t0=f.t[i],t1=f.t[i+1];
+  if(t0!==4294967295&&t1!==4294967295){
+   let delta=t1-t0;if(delta< -43200000)delta+=86400000;
+   if(delta<0||delta>1000*maxTime){cur=null;continue}
+  }
+  edges[i]=1;edgeLen[i]=d;total+=d;
+  const ax=Math.abs(dx),ay=Math.abs(dy);
+  if(ax<=ay*.5773502692)ns+=d;
+  else if(ay<=ax*.5773502692)ew+=d;
+  else other+=d;
+  if(!cur||cur.end!==i){
+   cur={start:i,end:i+1,length:0};segments.push(cur);
+  }
+  cur.end=i+1;cur.length+=d;
+ }
+ let chordSum=0,largest=0;
+ for(const s of segments){
+  const chord=Math.hypot(f.x[s.end]-f.x[s.start],f.y[s.end]-f.y[s.start]);
+  chordSum+=Math.min(chord,s.length);largest=Math.max(largest,s.length);
+ }
+ const straightness=total>0?chordSum/total:NaN;
+ const dominant=Math.max(ns,ew),dominantFraction=total>0?dominant/total:0;
+ const detectedFamily=ns>=ew?'NS':'EW';
+ const validIdx=[],depthIdx=[];
+ let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+ for(let i=0;i<n;i++)if(Number.isFinite(f.x[i])&&Number.isFinite(f.y[i])){
+  validIdx.push(i);if(validDepth(i))depthIdx.push(i);
+  minX=Math.min(minX,f.x[i]);maxX=Math.max(maxX,f.x[i]);
+  minY=Math.min(minY,f.y[i]);maxY=Math.max(maxY,f.y[i]);
+ }
+ // PCA-based cross-track spread around the principal axis, using at most 1,000 native XY records.
+ let p95Cross=NaN,elongation=NaN;
+ if(validIdx.length>=3){
+  const stride=Math.max(1,Math.ceil(validIdx.length/1000)),sample=[];
+  for(let j=0;j<validIdx.length;j+=stride){let i=validIdx[j];sample.push([f.x[i],f.y[i]])}
+  const mx=sample.reduce((s,p)=>s+p[0],0)/sample.length,my=sample.reduce((s,p)=>s+p[1],0)/sample.length;
+  let xx=0,yy=0,xy=0;
+  for(const p of sample){const x=p[0]-mx,y=p[1]-my;xx+=x*x;yy+=y*y;xy+=x*y}
+  xx/=sample.length;yy/=sample.length;xy/=sample.length;
+  const tr=xx+yy,disc=Math.sqrt(Math.max(0,(xx-yy)*(xx-yy)+4*xy*xy));
+  const l1=(tr+disc)/2,l2=Math.max(0,(tr-disc)/2);
+  elongation=Math.sqrt(l1/Math.max(l2,1e-12));
+  let ux,uy;
+  if(Math.abs(xy)>1e-12){ux=xy;uy=l1-xx;const z=Math.hypot(ux,uy);ux/=z;uy/=z}
+  else if(xx>=yy){ux=1;uy=0}else{ux=0;uy=1}
+  const normal=[-uy,ux],res=sample.map(p=>Math.abs((p[0]-mx)*normal[0]+(p[1]-my)*normal[1]));
+  p95Cross=quant(res,.95);
+ }
+ const pts=[];
+ if(validIdx.length){
+  const stride=Math.max(1,Math.ceil(validIdx.length/240));
+  for(let j=0;j<validIdx.length;j+=stride){const i=validIdx[j];pts.push([f.x[i],f.y[i]])}
+  const last=validIdx[validIdx.length-1],p=pts[pts.length-1];
+  if(!p||p[0]!==f.x[last]||p[1]!==f.y[last])pts.push([f.x[last],f.y[last]]);
+ }
+ return {
+  file:f.name,family:f.family,detectedFamily:f.af,role:null,n:f.n,validN:depthIdx.length,
+  pathLength:total,segmentCount:segments.length,largestSegmentShare:total?largest/total:0,
+  straightness,dominantFraction,offAxisFraction:1-dominantFraction,nsLength:ns,ewLength:ew,otherLength:other,
+  p95CrossTrack:p95Cross,elongation,spacing:f.spacing,spacingP95:f.spacingP95,
+  minX,maxX,minY,maxY,bboxWidth:maxX-minX,bboxHeight:maxY-minY,
+  sample:pts,reasons:[],duplicateWith:[],overlapWith:[],status:'Normal'
+ };
+}
+function gridNearestStats(from,to,tol){
+ const cell=tol,grid=new Map();
+ for(const p of to){
+  const x=Math.floor(p[0]/cell),y=Math.floor(p[1]/cell),k=x+','+y;
+  let a=grid.get(k);if(!a)grid.set(k,a=[]);a.push(p);
+ }
+ const ds=[];let matched=0;
+ for(const p of from){
+  const gx=Math.floor(p[0]/cell),gy=Math.floor(p[1]/cell);let best=Infinity;
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+   const a=grid.get((gx+dx)+','+(gy+dy));if(!a)continue;
+   for(const q of a){const d=Math.hypot(p[0]-q[0],p[1]-q[1]);if(d<best)best=d}
+  }
+  ds.push(best);if(best<=tol)matched++;
+ }
+ return {coverage:ds.length?matched/ds.length:0,medianDistance:median(ds.filter(Number.isFinite))};
+}
+function screenTracks(files,mainFamily='NS'){
+ const out=files.map(f=>{
+  const m=trackMetrics(f);m.role=f.family==='Review'?'Review':f.family===mainFamily?'Main':'Cross';return m;
+ });
+ const medLen={NS:median(out.filter(m=>m.detectedFamily==='NS'&&m.pathLength>0).map(m=>m.pathLength)),
+               EW:median(out.filter(m=>m.detectedFamily==='EW'&&m.pathLength>0).map(m=>m.pathLength))};
+ const medN={NS:median(out.filter(m=>m.detectedFamily==='NS'&&m.validN>0).map(m=>m.validN)),
+             EW:median(out.filter(m=>m.detectedFamily==='EW'&&m.validN>0).map(m=>m.validN))};
+ const spacings=out.map(m=>m.spacing).filter(v=>Number.isFinite(v)&&v>0);
+ const duplicateTolerance=Math.min(1.5,Math.max(.5,2*(median(spacings)||.5)));
+ const spreadThreshold={};
+ for(const fam of ['NS','EW']){
+  const a=out.filter(m=>m.detectedFamily===fam&&Number.isFinite(m.p95CrossTrack)).map(m=>m.p95CrossTrack);
+  const med=median(a),mad=median(a.map(v=>Math.abs(v-med)));
+  spreadThreshold[fam]=Math.max(1.5,Number.isFinite(med)?med*3:1.5,Number.isFinite(med)&&Number.isFinite(mad)?med+3*1.4826*mad:1.5);
+ }
+ for(const m of out){
+  const ref=medLen[m.detectedFamily],refN=medN[m.detectedFamily];
+  m.lengthRatio=Number.isFinite(ref)&&ref>0?m.pathLength/ref:NaN;
+  m.pointRatio=Number.isFinite(refN)&&refN>0?m.validN/refN:NaN;
+  if(m.validN<10||!(m.pathLength>0))m.reasons.push('Geometri tidak cukup / sangat sedikit sounding valid');
+  if(m.role==='Review'||m.detectedFamily==='Review')m.reasons.push('Orientasi aktual campuran atau belum masuk kelas Main/Cross');
+  if(Number.isFinite(m.lengthRatio)&&m.lengthRatio<.25)m.reasons.push('Lintasan jauh lebih pendek daripada median lajur sejenis');
+  if(Number.isFinite(m.pointRatio)&&m.pointRatio<.25)m.reasons.push('Jumlah sounding valid jauh lebih sedikit daripada median lajur sejenis');
+  if(m.segmentCount>=4||(m.segmentCount>=2&&m.largestSegmentShare<.70))m.reasons.push('Lintasan terfragmentasi / banyak jeda');
+  if(Number.isFinite(m.straightness)&&m.straightness<.90)m.reasons.push('Lintasan melengkung atau berbalik (straightness rendah)');
+  if(m.dominantFraction<.80)m.reasons.push('Arah lintasan tidak konsisten terhadap orientasi dominan');
+  const crossLimit=spreadThreshold[m.detectedFamily]||1.5;
+  if(Number.isFinite(m.p95CrossTrack)&&m.p95CrossTrack>crossLimit)m.reasons.push('Sebaran menyamping merupakan pencilan terhadap lajur sejenis');
+  m.crossTrackLimit=crossLimit;
+ }
+ // Search for near-identical occupations. Bounding boxes prune unrelated files first.
+ for(let i=0;i<out.length;i++)for(let j=i+1;j<out.length;j++){
+  const a=out[i],b=out[j];
+  if(!a.sample.length||!b.sample.length||a.detectedFamily==='Review'||a.detectedFamily!==b.detectedFamily)continue;
+  if(a.maxX+duplicateTolerance<b.minX||b.maxX+duplicateTolerance<a.minX||
+     a.maxY+duplicateTolerance<b.minY||b.maxY+duplicateTolerance<a.minY)continue;
+  const ab=gridNearestStats(a.sample,b.sample,duplicateTolerance);
+  const ba=gridNearestStats(b.sample,a.sample,duplicateTolerance);
+  if(ab.coverage>=.85&&ba.coverage>=.85&&ab.medianDistance<=duplicateTolerance&&ba.medianDistance<=duplicateTolerance){
+   a.duplicateWith.push(b.file);b.duplicateWith.push(a.file);
+  }else{
+   // A short track lying almost entirely on a longer occupation may be a duplicate fragment.
+   const shortIsA=a.pathLength<=b.pathLength,short=shortIsA?a:b,long=shortIsA?b:a;
+   const s2l=shortIsA?ab:ba,l2s=shortIsA?ba:ab;
+   if(s2l.coverage>=.85&&l2s.coverage>=.20&&l2s.coverage<.85){
+    short.overlapWith.push(long.file);
+   }
+  }
+ }
+ for(const m of out){
+  if(m.duplicateWith.length)m.reasons.unshift('Potensi file duplikat / lintasan hampir berimpit');
+  if(m.overlapWith.length)m.reasons.push('Potensi file pendek yang bertumpang tindih dengan lajur lebih panjang');
+  m.status=m.duplicateWith.length?'Potensi duplikat':m.reasons.length?'Perlu ditinjau':'Normal';
+  m.reason=m.reasons.join('; ');
+  delete m.sample;
+ }
+ return {items:out,duplicateTolerance,medianLength:medLen};
+}
+
+g.SBES={orders,parse,group,crossings,evaluate,stats,pooled,quant,timeText,screenTracks};
 })(typeof globalThis!=='undefined'?globalThis:this);

@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id), Q=SBES;
 const cfg={responsive:true,displaylogo:false,scrollZoom:true};
-let files=[],groups=[],results=[],selected=null,page=0,lastOpt=null,dirty=true;
+let files=[],groups=[],results=[],selected=null,page=0,lastOpt=null,dirty=true,trackScreen=null,selectedTrack=null;
 const colors={'Dalam batas':'#16834b','Di luar batas':'#c33439','Sampel tidak cukup':'#c48a2f'};
 const fmt=(v,n=3)=>Number.isFinite(v)?v.toFixed(n):'—';
 const count=v=>Number(v).toLocaleString('id-ID');
@@ -16,13 +16,73 @@ function xyTrace(x,y,name,color,mode='markers',extra={}){return {type:'scattergl
 function plot(id,traces,lay){return Plotly.react($(id),traces,lay,cfg)}
 function csv(name,head,rows){let cell=v=>{if(v==null||typeof v==='number'&&!Number.isFinite(v))return '';let s=String(v);if(typeof v==='string'&&/^[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};let blob=new Blob(['\ufeff',head.map(cell).join(',')+'\r\n',...rows.map(r=>r.map(cell).join(',')+'\r\n')],{type:'text/csv;charset=utf-8'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function roles(f){return f.family==='Review'?'Review':f.family===$('mainFamily').value?'Main':'Cross'}
-function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;['exportCross','exportPts'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail'])Plotly.purge($(id));$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
+function setDirty(){dirty=true;results=[];selected=null;lastOpt=null;trackScreen=null;selectedTrack=null;['exportCross','exportPts','exportClass'].forEach(id=>$(id).disabled=true);$('run').disabled=true;$('crossID').innerHTML='<option value="">Hitung ulang</option>';$('summary').innerHTML='';$('resultTable').innerHTML='';$('pointTable').innerHTML='';$('detailInfo').textContent='Klasifikasi berubah. Terapkan lalu hitung ulang.';for(let id of ['resultMap','hist','scatter','detail','screenMap','trackDetail'])Plotly.purge($(id));$('trackSummary').innerHTML='';$('trackTable').innerHTML='';$('trackDetailInfo').textContent='Terapkan klasifikasi untuk menjalankan screening.';$('exportTrackFlags').disabled=true;$('exportTrackAll').disabled=true;$('calcStats').innerHTML='';$('runStatus').textContent='Terapkan klasifikasi sebelum menghitung.'}
 $('mainFamily').onchange=()=>{if(files.length){setDirty();renderCatalog()}};
 function renderCatalog(){let planMap=new Map();for(let g of groups)for(let f of g.files)planMap.set(f.name,g.id);$('catalog').innerHTML=table(['File EDT','Lajur ID','PTS (metadata)','Plan (metadata)','Aktual','Klasifikasi','Peran','N','Valid D1','Valid D2','Spasi median (m)','Catatan'],files.map((f,i)=>`<tr><td title="${esc(f.name)}">${esc(f.name)}</td><td>${esc(dirty?'—':planMap.get(f.name)||'—')}</td><td>${f.p.length}</td><td>${f.pf}</td><td>${f.af}</td><td><select data-i="${i}" aria-label="Klasifikasi file">${['NS','EW','Review'].map(s=>`<option ${f.family===s?'selected':''}>${s}</option>`).join('')}</select></td><td>${roles(f)}</td><td>${count(f.n)}</td><td>${count(f.valid1)}</td><td>${count(f.valid2)}</td><td>${fmt(f.spacing)}</td><td>${esc(f.note)}</td></tr>`));$('catalog').querySelectorAll('select').forEach(e=>e.onchange=()=>{files[+e.dataset.i].family=e.value;setDirty();renderCatalog()})}
 function sourceSpacing(){let s=files.map(f=>f.spacing).filter(Number.isFinite);return Q.quant(s,.5)}
+
+function screenFilePoints(f,max=250){
+ let x=[],y=[],row=[],stride=Math.max(1,Math.ceil(f.n/max));
+ for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){x.push(f.x[i]);y.push(f.y[i]);row.push(f.row[i])}
+ return {x,y,row};
+}
+function renderTrackScreen(){
+ if(!trackScreen)return;
+ const items=trackScreen.items,flagged=items.filter(m=>m.status!=='Normal');
+ const duplicate=items.filter(m=>m.status==='Potensi duplikat').length;
+ const review=items.filter(m=>m.status==='Perlu ditinjau').length;
+ cards('trackSummary',[
+  ['File EDT',count(items.length)],
+  ['Normal',count(items.length-flagged.length)],
+  ['Perlu ditinjau',count(review)],
+  ['Potensi duplikat',count(duplicate)],
+  ['Toleransi cek duplikat',fmt(trackScreen.duplicateTolerance,2)+' m']
+ ]);
+ const groups=[
+  {key:'main',name:'Main · normal',color:'#8799a7',test:m=>m.status==='Normal'&&m.role==='Main'},
+  {key:'cross',name:'Cross · normal',color:'#28a6b7',test:m=>m.status==='Normal'&&m.role==='Cross'},
+  {key:'review',name:'Perlu ditinjau',color:'#d28b25',test:m=>m.status==='Perlu ditinjau'},
+  {key:'duplicate',name:'Potensi duplikat',color:'#c83b42',test:m=>m.status==='Potensi duplikat'}
+ ];
+ const byName=new Map(items.map(m=>[m.file,m]));
+ const traces=groups.map(g=>{
+  let x=[],y=[],custom=[];
+  for(const f of files){const m=byName.get(f.name);if(!m||!g.test(m))continue;const p=screenFilePoints(f,220);for(let i=0;i<p.x.length;i++){x.push(p.x[i]);y.push(p.y[i]);custom.push(f.name)}}
+  return {type:'scattergl',mode:'markers',name:g.name,x,y,customdata:custom,marker:{size:3,color:g.color,opacity:.8},hovertemplate:'%{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'};
+ });
+ plot('screenMap',traces,layout('Pemeriksaan anomali trackline aktual (preview sounding asli)',{margin:{l:85,r:20,t:65,b:55}}))
+ .then(()=>{$('screenMap').removeAllListeners('plotly_click');$('screenMap').on('plotly_click',e=>{let name=e.points?.[0]?.customdata;if(name)chooseTrack(name,true)})});
+ const rows=flagged.sort((a,b)=>(a.status==='Potensi duplikat'?-1:1)-(b.status==='Potensi duplikat'?-1:1)||a.pathLength-b.pathLength)
+ .map(m=>`<tr class="click" data-file="${esc(m.file)}"><td>${esc(m.file)}</td><td style="color:${m.status==='Potensi duplikat'?'#bd3030':'#a36b16'}"><b>${esc(m.status)}</b></td><td>${esc(m.role)}</td><td>${esc(m.detectedFamily||'Review')}</td><td>${count(m.validN)}</td><td>${fmt(m.pathLength,1)}</td><td>${fmt(m.straightness,3)}</td><td>${fmt(m.dominantFraction*100,1)}%</td><td>${fmt(m.p95CrossTrack,2)}</td><td>${m.segmentCount}</td><td>${esc([...m.duplicateWith,...m.overlapWith].join(' | ')||'—')}</td><td>${esc(m.reason)}</td></tr>`);
+ $('trackTable').innerHTML=flagged.length?table(['File EDT / path','Status','Peran','Orientasi otomatis','N valid','Panjang lintasan (m)','Straightness','Konsistensi arah','P95 deviasi sumbu (m)','Segmen kontinu','File berimpit / terkait','Alasan ditandai'],rows):'<div class="notice">Tidak ada file yang terindikasi anomali berdasarkan pemeriksaan otomatis. Ini bukan jaminan seluruh lintasan valid; tetap periksa peta dan katalog.</div>';
+ $('trackTable').querySelectorAll('[data-file]').forEach(e=>e.onclick=()=>chooseTrack(e.dataset.file,true));
+ $('exportTrackFlags').disabled=!flagged.length;$('exportTrackAll').disabled=!items.length;
+ if(!selectedTrack||!items.some(m=>m.file===selectedTrack))selectedTrack=flagged[0]?.file||items[0]?.file||null;
+ if(selectedTrack)chooseTrack(selectedTrack,false);
+ else{$('trackDetailInfo').textContent='Pilih data EDT untuk memulai screening.';Plotly.purge($('trackDetail'))}
+}
+function chooseTrack(name,scroll){
+ selectedTrack=name;
+ const f=files.find(x=>x.name===name),m=trackScreen?.items.find(x=>x.file===name);
+ if(!f||!m)return;
+ const partners=[...m.duplicateWith,...m.overlapWith];
+ const traces=[];
+ const makeTrace=(file,color,label)=>{
+  const p=screenFilePoints(file,500);
+  traces.push({type:'scattergl',mode:'markers',name:label,x:p.x,y:p.y,customdata:p.row,
+   marker:{size:file.name===name?5:4,color,opacity:.8},
+   hovertemplate:file.name+'<br>Row EDT %{customdata}<br>E %{x:.2f}<br>N %{y:.2f}<extra></extra>'});
+ };
+ makeTrace(f,m.status==='Potensi duplikat'?'#c83b42':'#1769a4','File dipilih');
+ for(const partnerName of partners){const pf=files.find(x=>x.name===partnerName);if(pf)makeTrace(pf,'#e09a27','File overlap: '+partnerName)}
+ const reasons=m.reason||'Tidak ada indikator anomali yang melewati ambang screening.';
+ $('trackDetailInfo').innerHTML=`<b>${esc(m.file)}</b> · <span style="font-weight:700;color:${m.status==='Potensi duplikat'?'#bd3030':m.status==='Normal'?'#16834b':'#a36b16'}">${esc(m.status)}</span><br>Peran: ${esc(m.role)} · Orientasi otomatis: ${esc(m.detectedFamily||'Review')} · Jumlah record: ${count(m.n)} · Sounding valid: ${count(m.validN)}<br>Panjang lintasan: ${fmt(m.pathLength,2)} m · Straightness: ${fmt(m.straightness,3)} · Konsistensi arah: ${fmt(m.dominantFraction*100,1)}% · P95 deviasi sumbu: ${fmt(m.p95CrossTrack,2)} m · Segmen kontinu: ${m.segmentCount}<br><b>Alasan:</b> ${esc(reasons)}${partners.length?'<br><b>File yang berpotensi berimpit:</b> '+partners.map(esc).join(' | '):''}<br><span class="hint">Screening ini hanya memberi indikasi. File tidak diubah atau dihapus.</span>`;
+ plot('trackDetail',traces,layout('Detail lintasan · '+m.file,{margin:{l:85,r:20,t:60,b:55}}));
+ if(scroll)$('trackDetailInfo').scrollIntoView({behavior:'smooth',block:'center'});
+}
 function apply(){setDirty();groups=Q.group(files,$('mainFamily').value);dirty=false;renderCatalog();let p={Main:{x:[],y:[]},Cross:{x:[],y:[]},Review:{x:[],y:[]}};let total=files.reduce((s,f)=>s+f.n,0),stride=Math.max(1,Math.ceil(total/140000));for(let f of files){let q=p[roles(f)];for(let i=0;i<f.n;i+=stride)if(Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])){q.x.push(f.x[i]);q.y.push(f.y[i])}}
  plot('overview',[...Object.entries(p).map(([k,v])=>xyTrace(v.x,v.y,k,{Main:'#8193a2',Cross:'#23a4b4',Review:'#d99a43'}[k]))],layout('Lajur aktual (preview sampling)'));
- $('run').disabled=!groups.some(g=>g.role==='M')||!groups.some(g=>g.role==='C');$('exportClass').disabled=false;$('runStatus').textContent=`${groups.filter(g=>g.role==='M').length} main file · ${groups.filter(g=>g.role==='C').length} cross file · ${files.filter(f=>f.family==='Review').length} review file`;cards('inputStats',[['File EDT',count(files.length)],['Record XY',count(total)],['Median spasi sounding',fmt(sourceSpacing(),3)+' m'],['Kedua kanal valid',count(files.reduce((s,f)=>s+f.paired,0))]]);}
+ trackScreen=Q.screenTracks(files,$('mainFamily').value);renderTrackScreen();$('run').disabled=!groups.some(g=>g.role==='M')||!groups.some(g=>g.role==='C');$('exportClass').disabled=false;$('runStatus').textContent=`${groups.filter(g=>g.role==='M').length} main file · ${groups.filter(g=>g.role==='C').length} cross file · ${files.filter(f=>f.family==='Review').length} review file`;cards('inputStats',[['File EDT',count(files.length)],['Record XY',count(total)],['Median spasi sounding',fmt(sourceSpacing(),3)+' m'],['Kedua kanal valid',count(files.reduce((s,f)=>s+f.paired,0))]]);}
 $('apply').onclick=apply;
 $('load').onclick=async()=>{let input=[...$('folder').files,...$('files').files];if(!input.length){$('progress').textContent='Pilih data dahulu.';return}setDirty();files=[];groups=[];$('load').disabled=true;$('apply').disabled=true;let issues=[],seen=new Set(),n=0;
  const ingest=(name,txt)=>{if(seen.has(name)){issues.push(name+': duplicate path skipped');return}seen.add(name);try{files.push(Q.parse(txt,name))}catch(e){issues.push(name+': '+e.message)}};
@@ -61,6 +121,26 @@ function detail(){let h=selected;if(!h||!lastOpt)return;let vr=Math.max(lastOpt.
  cards('calcStats',[['n gabungan',count(h.pts.length)],['n main / cross',h.nMain+' / '+h.nCross],['Mean (m)',fmt(h.meanDepth,6)],['Σ kuadrat selisih (m²)',fmt(h.sumsq,8)],['SD sampel (m)',fmt(h.sdLocal,6)],['SE (m)',fmt(h.se,6)],['CI 95% · 1,96 SE (m)',fmt(h.ci95,6)],['Batas bawah CI (m)',fmt(h.meanDepth-h.ci95,6)],['Batas atas CI (m)',fmt(h.meanDepth+h.ci95,6)],['1,96 SD (m)',fmt(h.u95,6)]]);
  $('pointTable').innerHTML=table(['Sisi','File sumber','Row fisik EDT','Waktu','Easting','Northing','Depth 1','Depth 2','Z dipakai','Sumber kanal','Jarak pusat (m)','D2 − D1 (m)','Z − mean (m)','(Z − mean)² (m²)'],h.pts.map(p=>tr([p.side,p.file,p.row,Q.timeText(p.time),fmt(p.x,2),fmt(p.y,2),fmt(p.z1),fmt(p.z2),fmt(p.z),p.source,fmt(p.d),fmt(p.z2-p.z1),fmt(p.z-h.meanDepth,6),fmt((p.z-h.meanDepth)**2,8)])));
 }
+
+function downloadText(name,content){
+ const blob=new Blob([content],{type:'text/plain;charset=utf-8'}),a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+$('exportTrackFlags').onclick=()=>{
+ if(!trackScreen)return;
+ const flagged=trackScreen.items.filter(m=>m.status!=='Normal');
+ const lines=['# SBES Crossing QC — kandidat file untuk pemeriksaan manual',
+ '# Tidak ada file yang dihapus atau dimodifikasi oleh aplikasi.',
+ '# Periksa setiap file sebelum menghapusnya dari folder kerja.',
+ ...flagged.map(m=>`${m.file}  |  ${m.status}  |  ${m.reason}${m.duplicateWith.length||m.overlapWith.length?'  |  terkait: '+[...m.duplicateWith,...m.overlapWith].join('; '):''}`)];
+ downloadText('kandidat_file_EDT_perlu_review.txt',lines.join('\r\n'));
+};
+$('exportTrackAll').onclick=()=>{
+ if(!trackScreen)return;
+ const head=['File','Status','Role','DetectedFamily','AssignedFamily','Records','ValidSoundings','PathLength_m','LengthRatio','PointRatio','Straightness','DominantDirectionFraction','OffAxisFraction','P95CrossTrack_m','CrossTrackLimit_m','ContinuousSegments','LargestSegmentShare','DuplicateWith','OverlapWith','Reasons'];
+ const rows=trackScreen.items.map(m=>[m.file,m.status,m.role,m.detectedFamily,m.family,m.n,m.validN,m.pathLength,m.lengthRatio,m.pointRatio,m.straightness,m.dominantFraction,m.offAxisFraction,m.p95CrossTrack,m.crossTrackLimit,m.segmentCount,m.largestSegmentShare,m.duplicateWith.join('; '),m.overlapWith.join('; '),m.reason]);
+ csv('screening_anomali_file_EDT.csv',head,rows);
+};
 $('exportCross').onclick=()=>csv('crossing_results.csv',['CrossingID','MainLineID','CrossLineID','MainFile','CrossFile','E','N','Radius_m','MedianSoundingSpacing_m','MaxSoundingsPerSide','MainEdgeRowStart','MainEdgeRowEnd','CrossEdgeRowStart','CrossEdgeRowEnd','Metric','Channel','Order','N','NMain','NCross','NMminus','NMplus','NCminus','NCplus','MeanPooled','SumSquaredDeviations','SampleSD','SE','CI95HalfWidth','CI95Lower','CI95Upper','Local1.96SD','MeanMain','MeanCross','DeltaCrossMinusMain','AbsDelta','SelectedMetricValue','IHO_Limit','Status'],results.map(r=>[r.id,r.m.id,r.c.id,r.mainFile,r.crossFile,r.x,r.y,lastOpt.radius,sourceSpacing(),lastOpt.perSide,r.m.f.row[r.mEdge],r.m.f.row[r.mEdge+1],r.c.f.row[r.cEdge],r.c.f.row[r.cEdge+1],lastOpt.metric,lastOpt.channel,lastOpt.order,r.pts.length,r.nMain,r.nCross,r.nMminus,r.nMplus,r.nCminus,r.nCplus,r.meanDepth,r.sumsq,r.sdLocal,r.se,r.ci95,r.meanDepth-r.ci95,r.meanDepth+r.ci95,r.u95,r.zm,r.zc,r.delta,Math.abs(r.delta),r.value,r.limit,r.status]));
 $('exportPts').onclick=()=>csv('crossing_native_soundings.csv',['CrossingID','Side','SourceFile','EDT_PhysicalRow','Time','E','N','NativeD1','NativeD2','Z_used','SourceChannel','DistanceToCenter','AlongSigned','D2_minus_D1','DeviationFromPooledMean','SquaredDeviation'],results.flatMap(r=>r.pts.map(p=>[r.id,p.side,p.file,p.row,Q.timeText(p.time),p.x,p.y,p.z1,p.z2,p.z,p.source,p.d,p.s,p.z2-p.z1,p.z-r.meanDepth,(p.z-r.meanDepth)**2])));
 $('exportClass').onclick=()=>{let ids=new Map();groups.forEach(g=>g.files.forEach(f=>ids.set(f.name,g.id)));csv('classification.csv',['File','LineID','HeaderDateTime','LNN','RDF','PlanFamily','ActualFamily','AssignedFamily','Role','N','ValidD1','ValidD2','MedianSpacing','SpacingP95','MedianTimeStep_ms','Note'],files.map(f=>[f.name,ids.get(f.name),f.h.TND,f.h.LNN,f.h.RDF,f.pf,f.af,f.family,roles(f),f.n,f.valid1,f.valid2,f.spacing,f.spacingP95,f.timeSpacing,f.note]))};

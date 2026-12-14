@@ -64,4 +64,24 @@ assert.equal(all.id,res.id);assert.equal(new Set(all.pts.map(p=>p.file+':'+p.row
 assert(all.pts.every(p=>p.d<=5));
 assert.equal(Q.evaluate(hit,{...o,radius:1,perSide:null})[0].status,'Dalam batas');
 let actual=null;if(process.argv[2]){actual=Q.parse(fs.readFileSync(process.argv[2],'utf8'),'sample.EDT');assert.equal(actual.n,7215);assert.equal(actual.valid1,6714);assert.equal(actual.valid2,6970);assert.equal(actual.paired,6619);assert(Math.abs(actual.spacing-.454)<.02);}
+
+// File-level anomaly screening is advisory only; it never edits or removes files.
+const screen=Q.screenTracks([m0,c0,rep],'NS');
+const sm=screen.items.find(x=>x.file===m0.name);
+const sc=screen.items.find(x=>x.file===c0.name);
+const sr=screen.items.find(x=>x.file===rep.name);
+assert.equal(sm.status,'Normal');
+assert.equal(sc.status,'Potensi duplikat');
+assert(sr.duplicateWith.includes(c0.name));
+assert(sc.duplicateWith.includes(rep.name));
+let shortLine=Q.parse(head([[310000,9240000-2],[310000,9240000+2]])+
+ Array.from({length:5},(_,i)=>row(310000,9239998+i*1,5,i)).join('\n'),'short.EDT');
+let screenShort=Q.screenTracks([m0,shortLine],'NS').items.find(x=>x.file===shortLine.name);
+assert(screenShort.reasons.some(x=>x.includes('lebih pendek')));
+let diagonal=Q.parse(head([[320000,9240000],[320010,9240010]])+
+ Array.from({length:11},(_,i)=>row(320000+i,9240000+i,5,i)).join('\n'),'diagonal_review.EDT');
+let screenReview=Q.screenTracks([m0,c0,diagonal],'NS').items.find(x=>x.file===diagonal.name);
+assert.equal(screenReview.detectedFamily,'Review');
+assert.notEqual(screenReview.status,'Normal');
+
 console.log(JSON.stringify({synthetic:{crossings:hit.length,selected:res.pts.map(p=>[p.side,p.x,p.y,p.z]),delta:res.delta,status:res.status},actual:actual?{n:actual.n,valid1:actual.valid1,valid2:actual.valid2,paired:actual.paired,family:actual.family,medianSpacing:actual.spacing}:null},null,2));

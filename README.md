@@ -1,4 +1,4 @@
-# SBES Crossing QC v0.5 — Actual Crossing, Radius-Based Sounding Statistics
+# SBES Crossing QC v0.6 — Actual Crossing, Radius-Based Statistics & Track Screening
 
 A static browser application for exploratory vertical consistency checks between
 single-beam main and cross survey lines. All processing runs locally in the
@@ -21,11 +21,50 @@ a synthetic demo dataset, and `test_core.cjs`.
   more ZIP files, or individual EDT files.
 - Inspect and, if needed, correct each file's Main/Cross orientation in the
   file catalog. The default Main family is NS; change it to EW if appropriate.
+- Review the automatic track/file anomaly screening. Export the candidate TXT
+  list and CSV if needed; manually verify flagged EDT files before deciding
+  whether to remove or edit them in HYPACK/File Explorer.
 - Select survey order, radius, number of soundings per side, statistic used
   for numeric comparison, and Depth 1 or Depth 2.
 - Calculate the crossings, select a TVU ID, and inspect the original soundings
   and their source file, physical EDT row, time, XY, D1, D2 and selected depth.
 - Export crossing-level statistics and the exact native soundings used.
+
+## v0.6 changes
+
+- Added an advisory **track/file anomaly screening** stage before crossing QC.
+  It does not clean, rewrite, move, or delete any EDT file.
+- The screening uses actual EDT XY records and native row/time continuity.
+  Depth-valid sounding counts are reported separately; missing depth values do
+  not automatically split an otherwise continuous navigation track.
+- Per-file indicators include path length, number of continuous segments,
+  largest-segment share, straightness (chord/path-length ratio), dominant
+  direction fraction, and the 95th-percentile cross-track spread from a PCA
+  principal axis.
+- Short tracks are compared with the median length and valid-sounding count of
+  files in the same automatically detected orientation family.
+- Potential duplicate occupations are screened by bidirectional spatial
+  overlap of sampled actual XY positions. The distance tolerance is derived
+  from the median sounding spacing, with a 0.5–1.5 m safeguard range.
+- The initial screening rules are intentionally advisory: tracks below 25%
+  of the same-family median length/valid sounding count are flagged; low
+  straightness (<0.90), low dominant-direction fraction (<0.80), excessive
+  fragmentation, and robust outlying cross-track spread are also flagged.
+- Duplicate candidates require at least 85% bidirectional sampled spatial
+  overlap within the data-derived distance tolerance. Partial overlaps are
+  labelled separately and with lower confidence.
+- Candidate files are shown on a map and in a table. Selecting a point or row
+  zooms to the source file and displays its metrics and reasons.
+- Exports include a TXT list of candidate paths for manual inspection and a
+  CSV with the full screening metrics for all files.
+- A flagged file is **not automatically an invalid file**. A short line may be
+  a valid tie line; a curved line may represent a vessel manoeuvre; and
+  overlapping occupations may be intentional re-surveys. Review the source
+  file and survey context before removing anything.
+- The screening is file-level. If an anomalous hair-like segment is embedded
+  inside an otherwise valid EDT, the whole file is flagged only when its
+  aggregate geometry is sufficiently unusual. Do not delete an entire EDT
+  when only a small part of its track is questionable.
 
 ## v0.5 changes
 
@@ -141,6 +180,7 @@ node test_core.cjs "path/to/0013_1313.EDT"
 The tests check actual segment intersections, no planned-line dependency,
 native-coordinate preservation, radius selection, partial quadrants,
 insufficient samples, repeated occupations, automatic geometry continuity,
-and the five-sounding statistical example.
+the five-sounding statistical example, and advisory file screening for
+near-duplicate, short, and mixed-orientation tracks.
 
 The included `demo/` files are synthetic. They are not survey observations.

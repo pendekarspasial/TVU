@@ -6,10 +6,10 @@ const num=s=>s==null||!String(s).trim()?NaN:Number(s);
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const median=a=>quant(a,.5);
 function quant(a,p){if(!a.length)return NaN;const b=Array.from(a).sort((x,y)=>x-y),j=(b.length-1)*p,i=Math.floor(j);return b[i]+(b[Math.min(i+1,b.length-1)]-b[i])*(j-i)}
-function stats(a){let n=a.length;if(!n)return {n:0,bias:NaN,sd:NaN,rmse:NaN,mae:NaN,p95:NaN};let sum=0,ss=0,ab=0;for(const v of a){sum+=v;ss+=v*v;ab+=Math.abs(v)}return {n,bias:sum/n,sd:n>1?Math.sqrt(Math.max(0,(ss-sum*sum/n)/(n-1))):NaN,rmse:Math.sqrt(ss/n),mae:ab/n,p95:quant(a.map(Math.abs),.95)}}
+function stats(a){let n=a.length;if(!n)return {n:0,bias:NaN,sd:NaN,rmse:NaN,mae:NaN,p95:NaN};let sum=0,ss=0,ab=0;for(const v of a){sum+=v;ss+=v*v;ab+=Math.abs(v)}return {n,bias:sum/n,sd:n>1?Math.sqrt(a.reduce((s,v)=>s+(v-sum/n)**2,0)/(n-1)):NaN,rmse:Math.sqrt(ss/n),mae:ab/n,p95:quant(a.map(Math.abs),.95)}}
 function parse(text,name){
  let h={},p=[],rows=text.split(/\r?\n/),start=-1;
- for(let j=0;j<rows.length;j++){let s=rows[j].trim().replace(/^\uFEFF/,'');let [k,...v]=s.split(/\s+/);if(k==='PTS'){let q=v.slice(0,2).map(num);if(q.length!==2||!q.every(Number.isFinite))throw Error('PTS invalid');p.push(q)}else h[k]=v.join(' ');if(k==='EOH'){start=j+1;break}}
+ for(let j=0;j<rows.length;j++){let s=rows[j].trim().replace(/^\uFEFF/,'');let [k,...v]=s.split(/\s+/);if(k==='PTS'){let q=v.slice(0,2).map(num);if(q.length===2&&q.every(Number.isFinite))p.push(q)}else h[k]=v.join(' ');if(k==='EOH'){start=j+1;break}}
  if(h.FTP!=='ALL 2'||start<0)throw Error('Only FTP ALL 2 supported');
  let pr=(h.PRO||'').split(/\s+/);if(!/WGS[- ]?84/i.test(h.ELL||'')||pr[0]!=='"TME"'||pr.length!==8||![111,.9996,0,0,0,500000,10000000].every((v,i)=>Math.abs(num(pr[i+1])-v)<1e-5))throw Error('Only verified WGS84 UTM49S EDT supported');
  const N=rows.length-start,x=new Float64Array(N),y=new Float64Array(N),z1=new Float64Array(N),z2=new Float64Array(N),row=new Uint32Array(N),t=new Uint32Array(N),fill1=new Uint8Array(N),fill2=new Uint8Array(N);
@@ -26,44 +26,132 @@ function parse(text,name){
  p=p.filter((q,i)=>!i||dist(q,p[i-1])>1e-6);
  let pn=0,pe=0,pt=0;for(let i=1;i<p.length;i++){let dx=p[i][0]-p[i-1][0],dy=p[i][1]-p[i-1][1],d=Math.hypot(dx,dy);pt+=d;if(Math.abs(dx)<=Math.abs(dy)*.57735)pn+=d;if(Math.abs(dy)<=Math.abs(dx)*.57735)pe+=d}
  let pf=pt&&pn/pt>=.8?'NS':pt&&pe/pt>=.8?'EW':'Review',af=total&&ns/total>=.7?'NS':total&&ew/total>=.7?'EW':'Review';
- let family=pf===af?pf:'Review';
+ let family=af;
  let note=[];if(!h.TDF&&!h.TFN)note.push('Tide metadata missing');if(!h.SVF)note.push('SVP metadata missing');if(p.length<2)note.push('No planned line');
  return {name,h,p,x:x.subarray(0,n),y:y.subarray(0,n),z1:z1.subarray(0,n),z2:z2.subarray(0,n),row:row.subarray(0,n),t:t.subarray(0,n),fill1:fill1.subarray(0,n),fill2:fill2.subarray(0,n),n,pf,af,family,spacing:median(sp),valid1,valid2,paired,note:note.join('; ')};
 }
+
+// Actual-only: each original EDT occupation retains its own line identity.
 function group(files,mainFamily){
- let map=new Map();for(const f of files){if(f.family==='Review'||f.p.length<2)continue;
- // exact waypoint sequence (0.01 m), reversed equivalent; distinct designs not conflated.
- let a=f.p.map(q=>q.map(v=>v.toFixed(2)).join(',')).join(';'),b=f.p.slice().reverse().map(q=>q.map(v=>v.toFixed(2)).join(',')).join(';'),key=f.family+'|'+(a<b?a:b);
- if(!map.has(key))map.set(key,{p:f.p,files:[],family:f.family,role:f.family===mainFamily?'M':'C'});
- map.get(key).files.push(f)}
- let groups=Array.from(map.values());groups.sort((a,b)=>a.role.localeCompare(b.role)||a.p[0][0]-b.p[0][0]||a.p[0][1]-b.p[0][1]||a.files[0].name.localeCompare(b.files[0].name));
- let counts={M:0,C:0};for(let a of groups){a.id=a.role+String(++counts[a.role]).padStart(4,'0');a.files.sort((x,y)=>x.name.localeCompare(y.name));a.box=[Math.min(...a.p.map(q=>q[0])),Math.max(...a.p.map(q=>q[0])),Math.min(...a.p.map(q=>q[1])),Math.max(...a.p.map(q=>q[1]))]}return groups
+ let groups=files.filter(f=>f.family!=='Review').map(f=>({files:[f],f,family:f.family,role:f.family===mainFamily?'M':'C'}));
+ groups.sort((a,b)=>a.role.localeCompare(b.role)||a.f.name.localeCompare(b.f.name));
+ let counts={M:0,C:0};for(const g of groups)g.id=g.role+String(++counts[g.role]).padStart(4,'0');
+ return groups;
 }
 const cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
-function intersect(a,b,c,d,minAngle){let u=[b[0]-a[0],b[1]-a[1]],v=[d[0]-c[0],d[1]-c[1]],lu=Math.hypot(...u),lv=Math.hypot(...v);if(!lu||!lv)return null;let det=cross(u,v),angle=Math.acos(Math.min(1,Math.abs((u[0]*v[0]+u[1]*v[1])/lu/lv)))*180/Math.PI;if(angle<minAngle||Math.abs(det)<1e-9)return null;let w=[c[0]-a[0],c[1]-a[1]],t=cross(w,v)/det,s=cross(w,u)/det;if(t< -1e-9||t>1+1e-9||s< -1e-9||s>1+1e-9)return null;
- return {x:a[0]+t*u[0],y:a[1]+t*u[1],um:u.map(q=>q/lu),uc:v.map(q=>q/lv),angle}}
-function crossings(groups,minAngle){let out=[];for(const m of groups.filter(q=>q.role==='M'))for(const c of groups.filter(q=>q.role==='C')){let a=m.box,b=c.box;if(a[0]>b[1]||a[1]<b[0]||a[2]>b[3]||a[3]<b[2])continue;let hits=[];
- for(let i=1;i<m.p.length;i++)for(let j=1;j<c.p.length;j++){let h=intersect(m.p[i-1],m.p[i],c.p[j-1],c.p[j],minAngle);if(h&&!hits.some(q=>Math.hypot(q.x-h.x,q.y-h.y)<.01))hits.push(h)}
- hits.sort((a,b)=>a.x-b.x||a.y-b.y);hits.forEach((h,i)=>out.push({...h,m,c,id:m.id+'-'+c.id+'-'+String(i+1).padStart(2,'0')}))}
- return out}
+function intersect(a,b,c,d){
+ let u=[b[0]-a[0],b[1]-a[1]],v=[d[0]-c[0],d[1]-c[1]],det=cross(u,v);
+ if(Math.abs(det)<1e-10)return null;
+ let w=[c[0]-a[0],c[1]-a[1]],t=cross(w,v)/det,s=cross(w,u)/det;
+ if(t< -1e-8||t>1+1e-8||s< -1e-8||s>1+1e-8)return null;
+ t=Math.max(0,Math.min(1,t));s=Math.max(0,Math.min(1,s));
+ return {x:a[0]+t*u[0],y:a[1]+t*u[1],t,s};
+}
 function canonical(u){return (Math.abs(u[1])>=Math.abs(u[0])?u[1]:u[0])<0?u.map(x=>-x):u}
-function select(hit,grp,u,channel,r,k,fill,localAngle){
- u=canonical(u);let best=null,partial=null;const r2=r*r;
- for(const f of grp.files){let neg=[],pos=[];for(let i=0;i<f.n;i++){let dx=f.x[i]-hit.x,dy=f.y[i]-hit.y,d2=dx*dx+dy*dy;if(d2>r2)continue;
- let z=channel===1?f.z1[i]:f.z2[i],source=channel;if(!Number.isFinite(z)&&fill&&(channel===1?f.fill1[i]:f.fill2[i])){z=channel===1?f.z2[i]:f.z1[i];source=3-channel}if(!Number.isFinite(z))continue;
- // Reject local transit only for selection, never alter source.
- if(localAngle<90){let lo=Math.max(0,i-5),hi=Math.min(f.n-1,i+5);let vx=f.x[hi]-f.x[lo],vy=f.y[hi]-f.y[lo],l=Math.hypot(vx,vy);
- if(l>.05&&Math.abs(vx*u[0]+vy*u[1])/l<Math.cos(localAngle*Math.PI/180))continue}
- let s=dx*u[0]+dy*u[1];let p={file:f.name,i,row:f.row[i],time:f.t[i],x:f.x[i],y:f.y[i],z,z1:f.z1[i],z2:f.z2[i],source,d:Math.sqrt(d2),s,side: s<0?(grp.role==='M'?'M−':'C−'):(grp.role==='M'?'M+':'C+')};
- (s<0?neg:pos).push(p)}
- neg.sort((a,b)=>a.d-b.d||a.i-b.i);pos.sort((a,b)=>a.d-b.d||a.i-b.i);let a=neg.slice(0,k),b=pos.slice(0,k),score=[...a,...b].reduce((s,p)=>s+p.d,0);
- let q={a,b,score,file:f.name};let count=a.length+b.length;if(!partial||count>partial.a.length+partial.b.length||count===partial.a.length+partial.b.length&&score<partial.score)partial=q;
- if(a.length===k&&b.length===k&&(!best||score<best.score))best=q}
- return best||partial||{a:[],b:[],file:''}}
-function evaluate(hits,opt){let [a,b]=orders[opt.order];return hits.map(h=>{let m=select(h,h.m,h.um,opt.channel,opt.radius,opt.k,opt.fill,opt.localAngle),c=select(h,h.c,h.uc,opt.channel,opt.radius,opt.k,opt.fill,opt.localAngle);
- let pts=[...m.a,...m.b,...c.a,...c.b],ok=[m.a,m.b,c.a,c.b].every(q=>q.length===opt.k);
- let mean=q=>q.reduce((s,p)=>s+p.z,0)/q.length,zm=ok?mean([...m.a,...m.b]):NaN,zc=ok?mean([...c.a,...c.b]):NaN,delta=zc-zm,d=Math.abs((zc+zm)/2),limit=Math.hypot(a,b*d),local=stats(pts.map(p=>p.z));
- return {...h,pts,mainFile:m.file,crossFile:c.file,zm,zc,delta,limit,sdLocal:local.sd,ci95:ok?1.96*local.sd/Math.sqrt(pts.length):NaN,status:!ok?'Tidak diuji':Math.abs(delta)<=limit?'Dalam batas':'Di luar batas'}})}
+function valid(f,i){return Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])}
+function geometry(g,opt){
+ const f=g.f,n=f.n,edge=new Uint8Array(Math.max(0,n-1));
+ const maxGap=opt.maxGap??3,maxTime=opt.maxTime??3;
+ for(let i=0;i<n-1;i++){
+  if(!valid(f,i)||!valid(f,i+1)||f.row[i+1]!==f.row[i]+1)continue;
+  let d=Math.hypot(f.x[i+1]-f.x[i],f.y[i+1]-f.y[i]);
+  if(d<.000001||d>maxGap)continue;
+  let t=f.t[i],s=f.t[i+1];if(t===4294967295||s===4294967295)continue;
+  let dt=s-t;if(dt< -43200000)dt+=86400000;if(dt<0||dt>1000*maxTime)continue;
+  edge[i]=1;
+ }
+ // A local tangent is used only for directional screening and side naming,
+ // never to move a segment or estimate a depth.
+ const ux=new Float32Array(edge.length),uy=new Float32Array(edge.length),eligible=new Uint8Array(edge.length);
+ let cos=Math.cos((opt.localAngle??45)*Math.PI/180);
+ for(let i=0;i<edge.length;i++)if(edge[i]){
+  let lo=i,hi=i+1;while(lo>0&&lo>i-5&&edge[lo-1])lo--;
+  while(hi<edge.length&&hi<i+6&&edge[hi])hi++;
+  let dx=f.x[hi]-f.x[lo],dy=f.y[hi]-f.y[lo],l=Math.hypot(dx,dy);
+  if(l<.01)continue;
+  ux[i]=dx/l;uy[i]=dy/l;
+  if(Math.abs(g.family==='NS'?uy[i]:ux[i])+1e-7>=cos)eligible[i]=1;
+ }
+ return {edge,ux,uy,eligible};
+}
+const coord=(f,i)=>[f.x[i],f.y[i]];
+function crossings(groups,minAngle=60,opt={}){
+ const size=Math.max(10,2*(opt.maxGap??3)),grid=new Map(),out=[];
+ const mains=groups.filter(g=>g.role==='M'),cs=groups.filter(g=>g.role==='C');
+ for(const g of groups)g.geom=geometry(g,opt);
+ const bounds=(f,i)=>[Math.floor(Math.min(f.x[i],f.x[i+1])/size),Math.floor(Math.max(f.x[i],f.x[i+1])/size),Math.floor(Math.min(f.y[i],f.y[i+1])/size),Math.floor(Math.max(f.y[i],f.y[i+1])/size)];
+ // Spatial hash of eligible CROSS segments; no full point-pair distance matrix.
+ for(let j=0;j<cs.length;j++){let c=cs[j],f=c.f;
+  for(let i=0;i<c.geom.edge.length;i++)if(c.geom.eligible[i]){
+   let [x0,x1,y0,y1]=bounds(f,i);
+   for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){let key=x+','+y,a=grid.get(key);if(!a)grid.set(key,a=[]);a.push(j,i)}
+  }
+ }
+ for(const m of mains){let f=m.f,byCross=new Map();
+  for(let i=0;i<m.geom.edge.length;i++)if(m.geom.eligible[i]){
+   let [x0,x1,y0,y1]=bounds(f,i);
+   for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){
+    let a=grid.get(x+','+y);if(!a)continue;
+    for(let z=0;z<a.length;z+=2){let c=cs[a[z]],j=a[z+1],cf=c.f;
+     // If both segments occur in multiple cells, process their pair once.
+     let [cx0,cx1,cy0,cy1]=bounds(cf,j);
+     if(x!==Math.max(x0,cx0)||y!==Math.max(y0,cy0))continue;
+     if(Math.max(f.x[i],f.x[i+1])<Math.min(cf.x[j],cf.x[j+1])||Math.max(cf.x[j],cf.x[j+1])<Math.min(f.x[i],f.x[i+1])||Math.max(f.y[i],f.y[i+1])<Math.min(cf.y[j],cf.y[j+1])||Math.max(cf.y[j],cf.y[j+1])<Math.min(f.y[i],f.y[i+1]))continue;
+     let h=intersect(coord(f,i),coord(f,i+1),coord(cf,j),coord(cf,j+1));if(!h)continue;
+     let um=[m.geom.ux[i],m.geom.uy[i]],uc=[c.geom.ux[j],c.geom.uy[j]];
+     let angle=Math.acos(Math.min(1,Math.abs(um[0]*uc[0]+um[1]*uc[1])))*180/Math.PI;
+     if(angle+1e-5<minAngle)continue;
+     let arr=byCross.get(c);if(!arr)byCross.set(c,arr=[]);
+     let mi=i+h.t,ci=j+h.s;
+     // Adjacent segments meeting at a vertex can report the same event.
+     if(arr.some(v=>Math.abs(v.mi-mi)<1e-6&&Math.abs(v.ci-ci)<1e-6))continue;
+     arr.push({...h,m,c,mi,ci,mEdge:i,cEdge:j,um,uc,angle});
+    }
+   }
+  }
+  for(let c of cs){let hits=byCross.get(c)||[];hits.sort((a,b)=>a.mi-b.mi||a.ci-b.ci);hits.forEach((h,i)=>out.push({...h,id:'TVU-'+m.id+'-'+c.id+'-'+String(i+1).padStart(2,'0')}))}
+ }
+ return out;
+}
+function select(hit,grp,channel,r,k,fill,all=false){
+ let isM=grp.role==='M',idx=isM?hit.mEdge:hit.cEdge,u=isM?hit.um:hit.uc,f=grp.f,edge=grp.geom.edge;
+ let cu=canonical(u),forward=cu[0]*u[0]+cu[1]*u[1]>=0;
+ function side(start,step){
+  let arr=[],label=grp.role+((step>0)===forward?'+':'−');
+  for(let i=start;i>=0&&i<f.n;i+=step){
+   if(i!==start&&!edge[step>0?i-1:i])break;
+   let dx=f.x[i]-hit.x,dy=f.y[i]-hit.y,d=Math.hypot(dx,dy);
+   if(d>r+1e-8)break; // do not jump out of the local occupation and back in
+   let z=channel===1?f.z1[i]:f.z2[i],source=channel;
+   if(!Number.isFinite(z)&&fill&&(channel===1?f.fill1[i]:f.fill2[i])){z=channel===1?f.z2[i]:f.z1[i];source=3-channel}
+   if(Number.isFinite(z))arr.push({file:f.name,i,row:f.row[i],time:f.t[i],x:f.x[i],y:f.y[i],z,z1:f.z1[i],z2:f.z2[i],source,d,s:dx*cu[0]+dy*cu[1],side:label});
+  }
+  arr.sort((a,b)=>a.d-b.d||a.i-b.i);return all?arr:arr.slice(0,k);
+ }
+ let back=side(idx,-1),ahead=side(idx+1,1);
+ return {a:forward?back:ahead,b:forward?ahead:back,file:f.name};
+}
+function pooled(z){
+ const s=stats(z),se=s.n>1?s.sd/Math.sqrt(s.n):NaN;
+ return {n:s.n,mean:s.bias,sd:s.sd,se,ci95:1.96*se,u95:1.96*s.sd,
+  sumsq:s.n?z.reduce((a,v)=>a+(v-s.bias)**2,0):NaN};
+}
+function evaluate(hits,opt){
+ const [a,b]=orders[opt.order],all=opt.mode==='all',metric=opt.metric||'ci95';
+ return hits.map(h=>{
+ let m=select(h,h.m,opt.channel,opt.radius,opt.k,opt.fill,all),
+     c=select(h,h.c,opt.channel,opt.radius,opt.k,opt.fill,all);
+ let pts=[...m.a,...m.b,...c.a,...c.b],required=all?1:opt.k,
+     ok=[m.a,m.b,c.a,c.b].every(q=>q.length>=required);
+ let local=pooled(pts.map(p=>p.z)),ms=pooled([...m.a,...m.b].map(p=>p.z)),cs=pooled([...c.a,...c.b].map(p=>p.z));
+ let zm=ms.mean,zc=cs.mean,delta=ok?zc-zm:NaN,d=Math.abs(local.mean),
+     limit=ok?Math.hypot(a,b*d):NaN,
+     value=ok?({ci95:local.ci95,u95:local.u95,delta:Math.abs(delta)})[metric]:NaN;
+ return {...h,pts,mainFile:m.file,crossFile:c.file,zm,zc,delta,limit,
+  nMain:ms.n,nCross:cs.n,meanDepth:local.mean,sdLocal:local.sd,se:local.se,ci95:local.ci95,u95:local.u95,sumsq:local.sumsq,value,metric,
+  status:!ok||!Number.isFinite(value)?'Tidak diuji':value<=limit?'Dalam batas':'Di luar batas'};
+ });
+}
 function timeText(t){if(t===4294967295)return '';return new Date(t).toISOString().slice(11,23)}
-g.SBES={orders,parse,group,crossings,evaluate,stats,quant,timeText};
+g.SBES={orders,parse,group,crossings,evaluate,stats,pooled,quant,timeText};
 })(typeof globalThis!=='undefined'?globalThis:this);

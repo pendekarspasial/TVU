@@ -1,0 +1,39 @@
+SBES CROSSING QC V0.7 — REVISI FITUR INSPEKSI ANOMALI
+
+Fitur yang harus terlihat pada aplikasi:
+1. Section 02: Screening anomali jalur / file EDT.
+2. Peta seluruh trackline aktual; klik kandidat untuk memilih file.
+3. Detail kandidat menampilkan trackline sekitar secara otomatis.
+   - Kandidat: kuning
+   - Main sekitar: abu-abu
+   - Cross sekitar: toska
+   - Review sekitar: oranye
+   - Jangkauan konteks default: 50 m, dapat diubah.
+4. Tabel kandidat memiliki checkbox "Keluarkan?".
+   Checkbox hanya mencatat keputusan untuk ekspor; tidak menghapus atau mengubah EDT asli.
+5. Ekspor kandidat:
+   - TXT daftar kandidat
+   - CSV statistik screening
+   - KML kandidat berwarna kuning untuk Google Earth
+   - CSV sounding kandidat
+6. Ekspor keputusan:
+   - TXT file yang dikonfirmasi dikeluarkan
+   - CSV sounding file yang dikonfirmasi dikeluarkan
+   - CSV dataset bersih
+   - XYZ dataset bersih dengan pilihan Depth 1 atau Depth 2
+7. QC crossing tetap tersedia: survey order, radius, sounding per sisi,
+   indikator statistik, kanal, tabel ID TVU, dan inspeksi sounding asli.
+
+CARA UPDATE GITHUB PAGES:
+- Ekstrak ZIP ini.
+- Upload/replace seluruh isi ZIP ke root repository.
+- Pastikan index.html, app.js, core.js, plotly.min.js, dan jszip.min.js berada
+  langsung di root repository (bukan di dalam subfolder tambahan).
+- Commit/push, tunggu GitHub Pages selesai deploy.
+- Buka halaman lalu lakukan hard refresh (Ctrl+F5).
+
+BATASAN:
+- KML menggunakan konversi WGS 84 / UTM zone 49S, sesuai konfigurasi data Tegal.
+- Jangan gunakan untuk data zona koordinat lain tanpa mengubah transformasi.
+- Kandidat adalah hasil screening, bukan bukti kesalahan survei.
+- Tidak ada file EDT sumber yang otomatis dihapus atau diedit.

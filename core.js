@@ -13,14 +13,18 @@ function parse(text,name){
  if(h.FTP!=='ALL 2'||start<0)throw Error('Only FTP ALL 2 supported');
  let pr=(h.PRO||'').split(/\s+/);if(!/WGS[- ]?84/i.test(h.ELL||'')||pr[0]!=='"TME"'||pr.length!==8||![111,.9996,0,0,0,500000,10000000].every((v,i)=>Math.abs(num(pr[i+1])-v)<1e-5))throw Error('Only verified WGS84 UTM49S EDT supported');
  const N=rows.length-start,x=new Float64Array(N),y=new Float64Array(N),z1=new Float64Array(N),z2=new Float64Array(N),row=new Uint32Array(N),t=new Uint32Array(N),fill1=new Uint8Array(N),fill2=new Uint8Array(N);
- let n=0,sp=[],ns=0,ew=0,total=0,valid1=0,valid2=0,paired=0;
+ let n=0,sp=[],dtsp=[],ns=0,ew=0,total=0,valid1=0,valid2=0,paired=0;
  for(let j=start;j<rows.length;j++){if(!rows[j].trim())continue;let f=rows[j].split(',');if(f.length<13)throw Error('Short EDT row '+(j+1));let E=num(f[1]),N=num(f[2]);if(!Number.isFinite(E)||!Number.isFinite(N))continue;
  let hv=num(f[12]);if(Number.isFinite(hv)&&hv!==0)throw Error('Nonzero heave: reduction not verified');
  let a=num(f[4])+num(f[6])+num(f[10])+num(f[11]),b=num(f[7])+num(f[9])+num(f[10])+num(f[11]);
  x[n]=E;y[n]=N;row[n]=j+1;let tt=f[3].split(':').map(num);t[n]=tt.length===3&&tt.every(Number.isFinite)?Math.round((tt[0]*3600+tt[1]*60+tt[2])*1000):4294967295;
  z1[n]=[0,1].includes(num(f[5]))&&Number.isFinite(a)?a:NaN;z2[n]=[0,1].includes(num(f[8]))&&Number.isFinite(b)?b:NaN;
  fill1[n]=num(f[5])===2||([0,1].includes(num(f[5]))&&!Number.isFinite(num(f[4])));fill2[n]=num(f[8])===2||([0,1].includes(num(f[8]))&&!Number.isFinite(num(f[7])));if(Number.isFinite(z1[n]))valid1++;if(Number.isFinite(z2[n]))valid2++;if(Number.isFinite(z1[n])&&Number.isFinite(z2[n]))paired++;
- if(n&&row[n]===row[n-1]+1&&(Number.isFinite(z1[n])||Number.isFinite(z2[n]))&&(Number.isFinite(z1[n-1])||Number.isFinite(z2[n-1]))){let dx=E-x[n-1],dy=N-y[n-1],d=Math.hypot(dx,dy);if(d>.01&&d<=10){if(n%5===0)sp.push(d);total+=d;if(Math.abs(dx)<=Math.abs(dy)*.57735)ns+=d;if(Math.abs(dy)<=Math.abs(dx)*.57735)ew+=d}}
+ if(n&&row[n]===row[n-1]+1&&(Number.isFinite(z1[n])||Number.isFinite(z2[n]))&&(Number.isFinite(z1[n-1])||Number.isFinite(z2[n-1]))){
+  let dx=E-x[n-1],dy=N-y[n-1],d=Math.hypot(dx,dy);
+  if(d>.01&&d<=10){sp.push(d);total+=d;if(Math.abs(dx)<=Math.abs(dy)*.57735)ns+=d;if(Math.abs(dy)<=Math.abs(dx)*.57735)ew+=d}
+  let t0=t[n-1],t1=t[n];if(t0!==4294967295&&t1!==4294967295){let dt=t1-t0;if(dt< -43200000)dt+=86400000;if(dt>0&&dt<=10000)dtsp.push(dt)}
+ }
  n++}
  if(!n)throw Error('No sounding records');
  p=p.filter((q,i)=>!i||dist(q,p[i-1])>1e-6);
@@ -28,7 +32,7 @@ function parse(text,name){
  let pf=pt&&pn/pt>=.8?'NS':pt&&pe/pt>=.8?'EW':'Review',af=total&&ns/total>=.7?'NS':total&&ew/total>=.7?'EW':'Review';
  let family=af;
  let note=[];if(!h.TDF&&!h.TFN)note.push('Tide metadata missing');if(!h.SVF)note.push('SVP metadata missing');if(p.length<2)note.push('No planned line');
- return {name,h,p,x:x.subarray(0,n),y:y.subarray(0,n),z1:z1.subarray(0,n),z2:z2.subarray(0,n),row:row.subarray(0,n),t:t.subarray(0,n),fill1:fill1.subarray(0,n),fill2:fill2.subarray(0,n),n,pf,af,family,spacing:median(sp),valid1,valid2,paired,note:note.join('; ')};
+ return {name,h,p,x:x.subarray(0,n),y:y.subarray(0,n),z1:z1.subarray(0,n),z2:z2.subarray(0,n),row:row.subarray(0,n),t:t.subarray(0,n),fill1:fill1.subarray(0,n),fill2:fill2.subarray(0,n),n,pf,af,family,spacing:median(sp),spacingP95:quant(sp,.95),timeSpacing:median(dtsp),timeSpacingP95:quant(dtsp,.95),valid1,valid2,paired,note:note.join('; ')};
 }
 
 // Actual-only: each original EDT occupation retains its own line identity.
@@ -49,36 +53,31 @@ function intersect(a,b,c,d){
 }
 function canonical(u){return (Math.abs(u[1])>=Math.abs(u[0])?u[1]:u[0])<0?u.map(x=>-x):u}
 function valid(f,i){return Number.isFinite(f.z1[i])||Number.isFinite(f.z2[i])}
-function geometry(g,opt){
+function geometry(g){
  const f=g.f,n=f.n,edge=new Uint8Array(Math.max(0,n-1));
- const maxGap=opt.maxGap??3,maxTime=opt.maxTime??3;
+ const spacing=Number.isFinite(f.spacing)?f.spacing:.5;
+ const spacing95=Number.isFinite(f.spacingP95)?f.spacingP95:spacing;
+ const dt=Number.isFinite(f.timeSpacing)?f.timeSpacing:.25;
+ const dt95=Number.isFinite(f.timeSpacingP95)?f.timeSpacingP95:dt;
+ // Internal continuity checks are automatic and data-derived; they are not user parameters.
+ const maxGap=Math.max(4*spacing,3*spacing95,.5);
+ const maxTime=Math.max(4*dt,3*dt95,1);
+ const ux=new Float32Array(edge.length),uy=new Float32Array(edge.length),eligible=edge;
  for(let i=0;i<n-1;i++){
   if(!valid(f,i)||!valid(f,i+1)||f.row[i+1]!==f.row[i]+1)continue;
-  let d=Math.hypot(f.x[i+1]-f.x[i],f.y[i+1]-f.y[i]);
+  let dx=f.x[i+1]-f.x[i],dy=f.y[i+1]-f.y[i],d=Math.hypot(dx,dy);
   if(d<.000001||d>maxGap)continue;
-  let t=f.t[i],s=f.t[i+1];if(t===4294967295||s===4294967295)continue;
-  let dt=s-t;if(dt< -43200000)dt+=86400000;if(dt<0||dt>1000*maxTime)continue;
-  edge[i]=1;
+  let t=f.t[i],s=f.t[i+1];
+  if(t!==4294967295&&s!==4294967295){let delta=s-t;if(delta< -43200000)delta+=86400000;if(delta<0||delta>1000*maxTime)continue}
+  edge[i]=1;ux[i]=dx/d;uy[i]=dy/d;
  }
- // A local tangent is used only for directional screening and side naming,
- // never to move a segment or estimate a depth.
- const ux=new Float32Array(edge.length),uy=new Float32Array(edge.length),eligible=new Uint8Array(edge.length);
- let cos=Math.cos((opt.localAngle??45)*Math.PI/180);
- for(let i=0;i<edge.length;i++)if(edge[i]){
-  let lo=i,hi=i+1;while(lo>0&&lo>i-5&&edge[lo-1])lo--;
-  while(hi<edge.length&&hi<i+6&&edge[hi])hi++;
-  let dx=f.x[hi]-f.x[lo],dy=f.y[hi]-f.y[lo],l=Math.hypot(dx,dy);
-  if(l<.01)continue;
-  ux[i]=dx/l;uy[i]=dy/l;
-  if(Math.abs(g.family==='NS'?uy[i]:ux[i])+1e-7>=cos)eligible[i]=1;
- }
- return {edge,ux,uy,eligible};
+ return {edge,ux,uy,eligible,maxGap,maxTime};
 }
 const coord=(f,i)=>[f.x[i],f.y[i]];
-function crossings(groups,minAngle=60,opt={}){
+function crossings(groups,opt={}){
  const size=Math.max(10,2*(opt.maxGap??3)),grid=new Map(),out=[];
  const mains=groups.filter(g=>g.role==='M'),cs=groups.filter(g=>g.role==='C');
- for(const g of groups)g.geom=geometry(g,opt);
+ for(const g of groups)g.geom=geometry(g);
  const bounds=(f,i)=>[Math.floor(Math.min(f.x[i],f.x[i+1])/size),Math.floor(Math.max(f.x[i],f.x[i+1])/size),Math.floor(Math.min(f.y[i],f.y[i+1])/size),Math.floor(Math.max(f.y[i],f.y[i+1])/size)];
  // Spatial hash of eligible CROSS segments; no full point-pair distance matrix.
  for(let j=0;j<cs.length;j++){let c=cs[j],f=c.f;
@@ -100,7 +99,6 @@ function crossings(groups,minAngle=60,opt={}){
      let h=intersect(coord(f,i),coord(f,i+1),coord(cf,j),coord(cf,j+1));if(!h)continue;
      let um=[m.geom.ux[i],m.geom.uy[i]],uc=[c.geom.ux[j],c.geom.uy[j]];
      let angle=Math.acos(Math.min(1,Math.abs(um[0]*uc[0]+um[1]*uc[1])))*180/Math.PI;
-     if(angle+1e-5<minAngle)continue;
      let arr=byCross.get(c);if(!arr)byCross.set(c,arr=[]);
      let mi=i+h.t,ci=j+h.s;
      // Adjacent segments meeting at a vertex can report the same event.
@@ -113,7 +111,7 @@ function crossings(groups,minAngle=60,opt={}){
  }
  return out;
 }
-function select(hit,grp,channel,r,k,fill,all=false){
+function select(hit,grp,channel,r,maxPerSide=null){
  let isM=grp.role==='M',idx=isM?hit.mEdge:hit.cEdge,u=isM?hit.um:hit.uc,f=grp.f,edge=grp.geom.edge;
  let cu=canonical(u),forward=cu[0]*u[0]+cu[1]*u[1]>=0;
  function side(start,step){
@@ -121,12 +119,12 @@ function select(hit,grp,channel,r,k,fill,all=false){
   for(let i=start;i>=0&&i<f.n;i+=step){
    if(i!==start&&!edge[step>0?i-1:i])break;
    let dx=f.x[i]-hit.x,dy=f.y[i]-hit.y,d=Math.hypot(dx,dy);
-   if(d>r+1e-8)break; // do not jump out of the local occupation and back in
-   let z=channel===1?f.z1[i]:f.z2[i],source=channel;
-   if(!Number.isFinite(z)&&fill&&(channel===1?f.fill1[i]:f.fill2[i])){z=channel===1?f.z2[i]:f.z1[i];source=3-channel}
-   if(Number.isFinite(z))arr.push({file:f.name,i,row:f.row[i],time:f.t[i],x:f.x[i],y:f.y[i],z,z1:f.z1[i],z2:f.z2[i],source,d,s:dx*cu[0]+dy*cu[1],side:label});
+   if(d>r+1e-8)break;
+   let z=channel===1?f.z1[i]:f.z2[i];
+   if(Number.isFinite(z))arr.push({file:f.name,i,row:f.row[i],time:f.t[i],x:f.x[i],y:f.y[i],z,z1:f.z1[i],z2:f.z2[i],source:channel,d,s:dx*cu[0]+dy*cu[1],side:label});
   }
-  arr.sort((a,b)=>a.d-b.d||a.i-b.i);return all?arr:arr.slice(0,k);
+  arr.sort((a,b)=>a.d-b.d||a.i-b.i);
+  return Number.isFinite(maxPerSide)?arr.slice(0,maxPerSide):arr;
  }
  let back=side(idx,-1),ahead=side(idx+1,1);
  return {a:forward?back:ahead,b:forward?ahead:back,file:f.name};
@@ -137,19 +135,22 @@ function pooled(z){
   sumsq:s.n?z.reduce((a,v)=>a+(v-s.bias)**2,0):NaN};
 }
 function evaluate(hits,opt){
- const [a,b]=orders[opt.order],all=opt.mode==='all',metric=opt.metric||'ci95';
+ const [a,b]=orders[opt.order],cap=Number.isFinite(opt.perSide)?opt.perSide:null,metric=opt.metric||'ci95';
  return hits.map(h=>{
- let m=select(h,h.m,opt.channel,opt.radius,opt.k,opt.fill,all),
-     c=select(h,h.c,opt.channel,opt.radius,opt.k,opt.fill,all);
- let pts=[...m.a,...m.b,...c.a,...c.b],required=all?1:opt.k,
-     ok=[m.a,m.b,c.a,c.b].every(q=>q.length>=required);
- let local=pooled(pts.map(p=>p.z)),ms=pooled([...m.a,...m.b].map(p=>p.z)),cs=pooled([...c.a,...c.b].map(p=>p.z));
+ let m=select(h,h.m,opt.channel,opt.radius,cap),
+     c=select(h,h.c,opt.channel,opt.radius,cap);
+ let mp=[...m.a,...m.b],cp=[...c.a,...c.b],pts=[...mp,...cp];
+ let local=pooled(pts.map(p=>p.z)),ms=pooled(mp.map(p=>p.z)),cs=pooled(cp.map(p=>p.z));
+ // A detected geometric crossing is calculable when both occupations contribute
+ // at least one native sounding inside the radius; all four quadrants need not be populated.
+ let ok=mp.length>=1&&cp.length>=1&&local.n>=2;
  let zm=ms.mean,zc=cs.mean,delta=ok?zc-zm:NaN,d=Math.abs(local.mean),
      limit=ok?Math.hypot(a,b*d):NaN,
      value=ok?({ci95:local.ci95,u95:local.u95,delta:Math.abs(delta)})[metric]:NaN;
  return {...h,pts,mainFile:m.file,crossFile:c.file,zm,zc,delta,limit,
-  nMain:ms.n,nCross:cs.n,meanDepth:local.mean,sdLocal:local.sd,se:local.se,ci95:local.ci95,u95:local.u95,sumsq:local.sumsq,value,metric,
-  status:!ok||!Number.isFinite(value)?'Tidak diuji':value<=limit?'Dalam batas':'Di luar batas'};
+  nMain:ms.n,nCross:cs.n,nMminus:m.a.length,nMplus:m.b.length,nCminus:c.a.length,nCplus:c.b.length,
+  meanDepth:local.mean,sdLocal:local.sd,se:local.se,ci95:local.ci95,u95:local.u95,sumsq:local.sumsq,value,metric,
+  status:!ok?'Sampel tidak cukup':value<=limit?'Dalam batas':'Di luar batas'};
  });
 }
 function timeText(t){if(t===4294967295)return '';return new Date(t).toISOString().slice(11,23)}

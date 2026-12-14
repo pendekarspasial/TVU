@@ -1,86 +1,146 @@
-# SBES Crossing QC v0.4 — Pooled Crossing Statistics
+# SBES Crossing QC v0.5 — Actual Crossing, Radius-Based Sounding Statistics
 
-Static local browser application; deploy the files at the root of GitHub Pages.
-No dataset is uploaded to a server. Libraries are bundled. Open index.html
-in Chrome or Edge, or run `python -m http.server 8000` from this directory.
-Do not commit confidential survey data to GitHub.
+A static browser application for exploratory vertical consistency checks between
+single-beam main and cross survey lines. All processing runs locally in the
+browser; survey files are not uploaded to a server.
 
-## Changes in v0.4 (retains v0.3 actual geometry)
-- Planned geometry no longer determines classification, crossing location,
-  or selection. PTS/plan family remain informational metadata only.
-- Actual NS/EW orientation (length-weighted adjacent steps, dominance 70%)
-  determines file classification. Main defaults to NS; switch to EW if
-  desired. Mixed files go to Review; manual per-file override remains.
-- Every EDT is one occupation with its own main/cross ID. IDs are assigned
-  in sorted path order; crossing IDs are ordered along the main occupation.
-  IDs may change when files or classification/detection parameters change.
-- Consecutive native XY records are connected only when both records have
-  at least one valid depth, physical rows are consecutive, positive spacing
-  is no greater than MaxGap (default 3 m), and timestamp gap is 0–MaxTime
-  (default 3 s, midnight rollover handled). No connection across files.
-- A spatial hash locates actual main/cross segment intersections. Local
-  direction is estimated over up to five adjacent edges on either side
-  without crossing a gap. Default minimum acute crossing angle 60 degrees,
-  local family tolerance 45 degrees. Touches at a shared vertex are
-  deduplicated by segment position; genuinely distinct intersections are
-  retained (including repeat occupations). Collinear overlaps or close
-  tracks without geometric intersection are not promoted to crossings.
-- The geometric center has XY only, no estimated depth. Select k native
-  soundings on each side of the intersecting segment, within the actual
-  center radius and contiguous record run. Sort by radial distance;
-  no jumping past a gap or out of the circle and back in. A coincident
-  observation can be selected once, not twice. Default radius 5 m, k=2 (8 points). Mode all selects all contiguous eligible observations in radius, at least one per side.
-  No depth interpolation or XY relocation. The center itself is not a sample.
-- If one side has fewer than k valid observations (or one in all mode), keep the partial
-  inspector and mark the crossing untested. Use the radius and gap controls
-  if appropriate; no automatic near-miss fallback.
-- Inspector shows exact intersecting actual segments, original observations,
-  selected points, source row/file/time/depth, and actual center radius.
-  CSV includes segment endpoint row numbers, gap thresholds, crossing IDs.
-- Each TVU-Mxxxx-Cxxxx-xx is one crossing, not one sounding. Pool all
-  selected main and cross depths. Compute n, mean, sum of squared deviations,
-  sample SD (n−1), SE = SD/sqrt(n), tutorial CI half-width = 1.96 SE,
-  CI lower/upper, and 1.96 SD. Default screening metric is 1.96 SE.
-  Optional alternatives: 1.96 SD and |mean Cross − mean Main|. All metrics
-  are reported regardless of selection. The limit uses absolute pooled mean
-  depth: sqrt(a² + (b*d)²).
-- The CI is for the mean under a normal/independent approximation, not total
-  TVU. Nearby soundings can be correlated; slope also contributes to SD.
-  1.96 SD and mean discrepancy are separate descriptive indicators, not
-  independently established TVU. Pass/fail labels denote numerical screening
-  ONLY, not IHO order certification. Small sample CI may require Student-t.
-- Inspector shows individual residual from pooled mean and squared residual,
-  alongside native row/file/time/depth and selected sample. Both depth channels
-  are still displayed; choose one channel for the calculation. No 3D mesh.
-- CSV: crossing_results.csv contains one row per crossing; 
-  crossing_native_soundings.csv contains one row per selected observation
-  per crossing (including partial samples at untested crossings).
-  Untested crossing statistics are descriptive only, selected screening value
-  and limit are blank. Global bias/RMSE/MAE/P95 of signed mean discrepancy
-  remain distinct from aggregate selected indicator.
+## Run locally or publish
 
-## Input
-Only the previously verified HYPACK FTP ALL 2 / WGS84 UTM49S configuration.
-Corrected D1 = C5+C7+C11+C12; D2 = C8+C10+C11+C12. Known flags 0/1 accepted;
-optional substitution for missing/flagged values is explicitly marked and
-disabled by default. Both depths missing remain unavailable. Nonzero heave
-rejected; missing tide/SVP metadata warned. Do not use substituted depths
-for independent same-channel analysis unless deliberately justified.
-Prefer local folder input for large projects. No automatic depth cleaning.
-Review transit/mixed files and repeated occupations before conclusions.
+1. Extract the ZIP.
+2. Open `index.html` in Chrome or Edge. If browser restrictions interfere,
+   run `python -m http.server 8000` in this folder and open `http://localhost:8000`.
+3. For GitHub Pages, upload the contents of this folder to the repository root.
+4. Do not commit confidential survey data to GitHub.
 
-## Test
-`node test_core.cjs` checks actual geometry shifted from planned, absent PTS,
-false gaps (position and time), near misses, exact-vertex deduplication,
-repeated occupations, k selection, original XY/Z/row, insufficient radius,
-main/cross swap, pooled statistics against the five-sounding example,\nmetric selection and all-mode selection.
-`node test_core.cjs "path/to/0013_1313(1).EDT"` also checks actual EDT sample
-counts; confidential actual sample is not included.
-Demo: load demo/M.EDT and demo/S1.EDT. Expected crossing at
-(300001, 9240001), not planned (300000, 9240000); 4 native points,
-delta +0.10 m, within Order 1a, radius 5 m. Synthetic only.
-Full Tegal dataset not tested. Browser end-to-end execution blocked by environment (file:// navigation). Node core tests and JS syntax checks passed.
+The package includes `index.html`, `app.js`, `core.js`, bundled Plotly and JSZip,
+a synthetic demo dataset, and `test_core.cjs`.
 
-IHO S-44 Ed. 6.2.0 (October 2024), Table 1 and Annex C.2:
+## Main workflow
+
+- Load the final EDT files for the complete survey, either as a folder, one or
+  more ZIP files, or individual EDT files.
+- Inspect and, if needed, correct each file's Main/Cross orientation in the
+  file catalog. The default Main family is NS; change it to EW if appropriate.
+- Select survey order, radius, number of soundings per side, statistic used
+  for numeric comparison, and Depth 1 or Depth 2.
+- Calculate the crossings, select a TVU ID, and inspect the original soundings
+  and their source file, physical EDT row, time, XY, D1, D2 and selected depth.
+- Export crossing-level statistics and the exact native soundings used.
+
+## v0.5 changes
+
+- Simplified the user-facing parameters. Removed user controls for minimum
+  crossing angle, local direction tolerance, maximum position gap, and
+  maximum time gap.
+- Default radius is calculated automatically from the median spacing between
+  consecutive valid sounding records across the loaded EDT files. The value
+  remains editable. The median is calculated from every valid adjacent record
+  pair, not a sparse subset of rows.
+- Replaced the separate sample mode and numeric K field with one concise
+  `Sounding per sisi` control. Default is **all valid native soundings inside
+  the radius**. Optional caps retain the closest 1–5 soundings on each side.
+- A geometric crossing is no longer labelled untested merely because one of
+  the four directional quadrants has fewer than K soundings. It is calculated
+  when at least one valid native sounding from Main and at least one from Cross
+  are inside the radius. If either line contributes no valid sounding, the
+  status is **Sampel tidak cukup**; the crossing itself remains detected.
+- Removed channel substitution from the interface. The selected channel is
+  evaluated as observed; no cross-channel filling is applied.
+- Removed all 3D mesh functionality.
+- Crossing detection is based only on actual consecutive EDT observations.
+  Planned-line geometry is not used to locate the crossing or select depth.
+- Continuity protection for geometry remains internal and automatic. The
+  position and time continuity thresholds are derived from each file's
+  observed median and 95th-percentile sounding spacing/time step. They are
+  not user-facing parameters. Exact parallel segments do not define a unique
+  point intersection; shallow-angle intersections are retained and their
+  intersection angle is descriptive only.
+- No depth interpolation, synthetic sounding, or XY relocation is performed.
+
+## Radius and sample selection
+
+The crossing centre is the XY intersection of two actual trackline segments;
+it is not itself a sounding and has no depth. A circular radius is centred
+there. Only original observations within that radius are eligible.
+
+The default radius equals the robust median of the per-file median adjacent
+sounding spacings. It is therefore data-dependent. For example, the uploaded
+sample `0013_1313.EDT` has a median consecutive sounding spacing of about
+**0.454 m**. A value around 6 m should not be assumed to be ping spacing for
+this file; it may refer to the spacing between survey lines or another
+acquisition interval.
+
+`Semua titik dalam radius` uses all eligible observations from each of the
+four local sides (M−, M+, C−, C+). Selecting a numeric cap uses up to that
+number of nearest points on each side, but fewer points are accepted when a
+side contains fewer observations. The application does not force equal
+quadrant counts. A crossing is statistically evaluated if both occupations
+(Main and Cross) contribute at least one valid observation and the pooled
+sample contains at least two observations.
+
+For fair comparison between crossings, keep the same radius and sample-selection rule. Using all points can give more weight to a denser side; spatial correlation between nearby soundings can also make SE appear too small. A radius that is too small may leave no native sounding from one occupation.
+In that case, the app reports `Sampel tidak cukup`; it does not search outside
+the radius or invent a substitute point. Increase the radius only when
+supported by the actual sounding spacing and survey geometry.
+
+## Statistics and interpretation
+
+For the pooled set of native sounding depths from Main and Cross:
+
+- `n`, pooled mean depth, and sum of squared deviations;
+- sample standard deviation: `s = sqrt(Σ(xᵢ − x̄)² / (n − 1))`;
+- standard error: `SE = s / sqrt(n)`;
+- tutorial confidence-interval half-width: `CI95 = 1.96 × SE`;
+- descriptive spread indicator: `1.96 × s`;
+- inter-line mean discrepancy: `|mean(Cross) − mean(Main)|`.
+
+Three indicators can be selected for comparison against the IHO numerical
+maximum TVU:
+
+1. **1.96 SE** — approximate 95% confidence-interval half-width for the pooled
+   mean. This follows the Bu Gabriella tutorial approach. It decreases with
+   larger n when SD is unchanged.
+2. **1.96 SD** — describes the spread of individual depths around the pooled
+   mean. It may include seabed slope/roughness as well as measurement scatter.
+3. **|Mean Cross − Mean Main|** — describes the difference between the two
+   occupation means and is useful for inter-line consistency.
+
+Changing the selected indicator changes only the value used for the numerical
+screening and the corresponding status. It does not change the pooled sample,
+mean, SD, SE, CI, or ΔZ calculations. These quantities are not interchangeable.
+In particular, `1.96 SE` is an interval estimate for the mean under a normal
+approximation; it is not, by itself, the full IHO TVU of each sounding.
+Adjacent soundings can be spatially correlated, and seabed slope can contribute
+to local depth spread. Therefore, the status is **numerical screening only**,
+not certification that the survey meets an IHO order.
+
+IHO S-44 Edition 6.2.0 (2024), Table 1:
 https://iho.int/uploads/user/pubs/standards/s-44/S-44_Edition_6.2.0_adopted.pdf
-Bundled Plotly and JSZip licenses included.
+
+## Input constraints
+
+- EDT format: HYPACK `FTP ALL 2`.
+- Coordinate system: WGS 84 / UTM zone 49S (verified configuration only).
+- Corrected D1 = C5 + C7 + C11 + C12.
+- Corrected D2 = C8 + C10 + C11 + C12.
+- Known flags 0/1 are accepted. Missing/flagged selected-channel depths are
+  not silently replaced from the other channel.
+- Nonzero heave is rejected by the parser; missing tide/SVP metadata is warned.
+- Select only one final version of each EDT occupation. Repeated or duplicate
+  occupations should be reviewed before interpreting aggregate results.
+
+## Tests
+
+Run:
+
+```bash
+node test_core.cjs
+node test_core.cjs "path/to/0013_1313.EDT"
+```
+
+The tests check actual segment intersections, no planned-line dependency,
+native-coordinate preservation, radius selection, partial quadrants,
+insufficient samples, repeated occupations, automatic geometry continuity,
+and the five-sounding statistical example.
+
+The included `demo/` files are synthetic. They are not survey observations.
